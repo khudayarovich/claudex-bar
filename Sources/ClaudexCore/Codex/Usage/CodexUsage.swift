@@ -40,10 +40,14 @@ public struct CodexAuth: Sendable, Equatable {
 // MARK: - Parsing
 
 public enum CodexUsageParser {
-    /// `GET /backend-api/wham/usage`.
+    /// Row id of the monthly spend limit.
+    public static let spendID = "codex.spend"
+
+    /// `GET /backend-api/wham/usage`. A null `rate_limit` is a valid answer: the account has
+    /// no such limit.
     public static func parseWham(_ data: Data, observedAt: Date) -> CodexRateLimitObservation? {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              let rl = root["rate_limit"], rl.object != nil else { return nil }
+        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data), let obj = root.object,
+              obj["rate_limit"] != nil || obj["plan_type"] != nil else { return nil }
         func window(_ w: JSONValue?) -> RateWindowObservation? {
             guard let w, w.object != nil else { return nil }
             let seconds = w["limit_window_seconds"]?.double
@@ -51,83 +55,197 @@ public enum CodexUsageParser {
                 ?? w["reset_after_seconds"]?.double.map { observedAt.addingTimeInterval($0) }
             return RateWindowObservation(minutes: seconds.map { $0 / 60 }, usedPercent: w["used_percent"]?.double, resetsAt: resets)
         }
-        let windows = [window(rl["primary_window"]), window(rl["secondary_window"])].compactMap { $0 }
+        func windows(_ rl: JSONValue?) -> [RateWindowObservation] {
+            [window(rl?["primary_window"]), window(rl?["secondary_window"])].compactMap { $0 }
+        }
+        let rl = root["rate_limit"]
         var reached = root["rate_limit_reached_type"]?.string ?? root["rate_limit_reached_type"]?["type"]?.string
-        if reached == nil, rl["limit_reached"]?.bool == true { reached = "limit_reached" }
-        let limits = CodexRateLimits(limitID: "codex", planType: root["plan_type"]?.string, windows: windows, reachedType: reached)
-        return CodexRateLimitObservation(limits: limits, observedAt: observedAt, source: .codexWham)
+        if reached == nil, rl?["limit_reached"]?.bool == true { reached = "limit_reached" }
+        let spend = root["spend_control"]
+        let limits = CodexRateLimits(
+            limitID: "codex", planType: root["plan_type"]?.string, windows: windows(rl), reachedType: reached,
+            credits: CodexRecordDecoder.credits(root["credits"]),
+            spend: CodexRecordDecoder.spend(spend?["individual_limit"], reached: spend?["reached"]?.bool))
+        let additional = (root["additional_rate_limits"]?.array ?? []).compactMap { row -> CodexRateLimits? in
+            guard let id = row["metered_feature"]?.string ?? row["limit_name"]?.string else { return nil }
+            let extra = CodexRateLimits(limitID: id, windows: windows(row["rate_limit"]), limitName: row["limit_name"]?.string)
+            return extra.hasValues ? extra : nil
+        }
+        return CodexRateLimitObservation(limits: limits, observedAt: observedAt, source: .codexWham, additional: additional)
     }
 
     /// `account/rateLimits/read` result: prefers `rateLimitsByLimitId.codex`.
     public static func parseAppServer(result: JSONValue, observedAt: Date) -> CodexRateLimitObservation? {
+        let byID = result["rateLimitsByLimitId"]?.object ?? [:]
         let snapshot: JSONValue?
-        if let byID = result["rateLimitsByLimitId"]?["codex"], byID.object != nil {
-            snapshot = byID
+        if let main = byID["codex"], main.object != nil {
+            snapshot = main
         } else if let single = result["rateLimits"], single.object != nil {
             let id = single["limitId"]?.string
             snapshot = (id == nil || id == "codex") ? single : nil
         } else {
             snapshot = nil
         }
-        guard let snapshot, var limits = CodexRecordDecoder.rateLimits(snapshot) else { return nil }
-        if limits.reachedType == nil { limits.reachedType = snapshot["rateLimitReachedType"]?.string }
-        return CodexRateLimitObservation(limits: limits, observedAt: observedAt, source: .codexAppServer)
+        guard let snapshot, let limits = CodexRecordDecoder.rateLimits(snapshot) else { return nil }
+        let additional = byID.filter { $0.key != "codex" }.sorted { $0.key < $1.key }.compactMap { id, value -> CodexRateLimits? in
+            guard var extra = CodexRecordDecoder.rateLimits(value), extra.hasValues else { return nil }
+            extra.limitID = id
+            return extra
+        }
+        return CodexRateLimitObservation(limits: limits, observedAt: observedAt, source: .codexAppServer, additional: additional)
     }
 
+    /// Plan names as Codex's own status screen writes them.
     public static func planLabel(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         switch raw.lowercased() {
-        case "prolite", "pro_lite": return "Pro Lite"
-        case "pro": return "Pro"
-        case "plus": return "Plus"
-        case "team": return "Team"
-        case "business": return "Business"
-        case "enterprise": return "Enterprise"
-        case "edu": return "Edu"
         case "free": return "Free"
-        default: return raw.capitalized
+        case "go": return "Go"
+        case "plus": return "Plus"
+        case "pro": return "Pro 200"
+        case "prolite", "pro_lite": return "Pro 100"
+        case "promax", "pro_max": return "Pro 500"
+        case "team", "self_serve_business_usage_based": return "Business"
+        case "self_serve_business_prolite": return "Business Premium"
+        case "business", "enterprise", "ent26", "enterprise_cbp_usage_based": return "Enterprise"
+        case "enterprise_cbp_automation": return "Enterprise (Automation)"
+        case "edu", "education": return "Edu"
+        case "edu_plus": return "Edu Plus"
+        case "edu_pro": return "Edu Pro"
+        case "unknown": return nil
+        default: return raw.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 
-    /// Merges observations by window duration. A fresh authoritative reading (API or
-    /// app-server) is complete on its own; otherwise the newest value per duration wins
-    /// and durations not seen for 8 days are dropped (the plan changed).
-    public static func merge(_ observations: [CodexRateLimitObservation], now: Date)
-        -> (windows: [UsageWindow], plan: String?, limitReached: Bool, newest: Date?) {
-        let codex = observations.filter { $0.limits.limitID == nil || $0.limits.limitID == "codex" }
-            .sorted { $0.observedAt > $1.observedAt }
-        guard let newest = codex.first else { return ([], nil, false, nil) }
+    public struct Merged: Sendable, Equatable {
+        public var windows: [UsageWindow] = []
+        public var notes: [UsageNote] = []
+        public var plan: String?
+        public var limitReached = false
+        /// Time of the newest reading that carried usage values.
+        public var newest: Date?
+    }
 
-        let authoritative = codex.first { $0.source != .codexRollout }
-        let pool: [CodexRateLimitObservation]
-        if let a = authoritative, now.timeIntervalSince(a.observedAt) < 3600 {
-            pool = [a]
-        } else {
-            pool = codex
+    /// Merges observations by window length. A fresh authoritative reading (API or
+    /// app-server) decides which windows exist, and newer log readings update their values.
+    /// Without one the newest value per length wins, and lengths not seen for 8 days are
+    /// dropped (the plan changed).
+    public static func merge(_ observations: [CodexRateLimitObservation], now: Date) -> Merged {
+        let codex = observations.filter(\.limits.isMain).sorted { $0.observedAt > $1.observedAt }
+        var out = Merged()
+        out.plan = planLabel(codex.lazy.compactMap(\.limits.planType).first)
+
+        let authoritative = codex.first { $0.source != .codexRollout && now.timeIntervalSince($0.observedAt) < 3600 }
+        let valued = codex.filter { $0.limits.hasValues || !$0.additional.isEmpty }
+        out.newest = valued.first?.observedAt
+
+        // Newest first, so the first value seen for a length is the one to show.
+        var byLength: [Int: (window: RateWindowObservation, from: CodexRateLimitObservation)] = [:]
+        func key(_ w: RateWindowObservation) -> Int { w.minutes.map { Int(WindowLabeler.canonical(minutes: $0)) } ?? 0 }
+        for o in valued {
+            for w in o.limits.windows where w.usedPercent != nil && byLength[key(w)] == nil { byLength[key(w)] = (w, o) }
         }
-        var byDuration: [Int: (RateWindowObservation, CodexRateLimitObservation)] = [:]
-        for obs in pool {
-            for w in obs.limits.windows where w.usedPercent != nil {
-                guard let minutes = w.minutes else { continue }
-                let key = Int(minutes.rounded())
-                if byDuration[key] == nil { byDuration[key] = (w, obs) }
+        if let a = authoritative {
+            var complete: [Int: (window: RateWindowObservation, from: CodexRateLimitObservation)] = [:]
+            for w in a.limits.windows where w.usedPercent != nil && complete[key(w)] == nil {
+                let newer = byLength[key(w)]
+                // A log line can repeat numbers from a window that has since ended.
+                let outdated = newer?.window.resetsAt.flatMap { n in w.resetsAt.map { n < $0.addingTimeInterval(-120) } } ?? false
+                complete[key(w)] = outdated ? (w, a) : (newer ?? (w, a))
+            }
+            byLength = complete
+        }
+        for (minutes, entry) in byLength.sorted(by: { $0.key < $1.key })
+        where now.timeIntervalSince(entry.from.observedAt) <= 8 * 86_400 {
+            out.windows.append(usageWindow(entry.window, minutes: minutes, from: entry.from).resolved(now: now))
+        }
+
+        let account = authoritative.map { a in codex.filter { $0.observedAt >= a.observedAt } } ?? codex
+        if let credits = account.lazy.compactMap(\.limits.credits).first, let text = creditText(credits) {
+            out.notes.append(UsageNote(id: "codex.credits", label: "Credits", value: text))
+        }
+        var spendReached = false
+        if let o = account.first(where: { $0.limits.spend != nil }), let spend = o.limits.spend {
+            let (window, note) = spendRow(spend, from: o)
+            if let window = window?.resolved(now: now) {
+                out.windows.append(window)
+                spendReached = spend.reached == true && !window.isReset
+            }
+            if let note { out.notes.append(note) }
+        }
+        if let a = authoritative {
+            for extra in a.additional {
+                let name = extra.limitName ?? extra.limitID ?? "Other"
+                for w in extra.windows where w.usedPercent != nil {
+                    var row = usageWindow(w, minutes: key(w), from: a)
+                    row.id = "codex.\(extra.limitID ?? name).\(key(w))"
+                    row.kind = .other(name)
+                    row.label = "\(name) \(row.label)"
+                    row.isExtra = true
+                    out.windows.append(row.resolved(now: now))
+                }
             }
         }
-        var windows: [UsageWindow] = []
-        for (minutes, (w, obs)) in byDuration {
-            if now.timeIntervalSince(obs.observedAt) > 8 * 86_400 { continue }
-            let m = Double(minutes)
-            windows.append(UsageWindow(
-                id: "codex.\(minutes)", kind: WindowLabeler.kind(minutes: m), label: WindowLabeler.label(minutes: m),
-                usedPercent: w.usedPercent, resetsAt: w.resetsAt, windowDuration: m * 60,
-                source: obs.source, fetchedAt: obs.observedAt
-            ).resolved(now: now))
+
+        out.limitReached = spendReached || isReached(codex.first, now: now)
+            || out.windows.contains { !$0.isExtra && ($0.usedPercent ?? 0) >= 100 }
+        return out
+    }
+
+    /// Codex's own "limit reached" flag, until the window that ran out resets.
+    private static func isReached(_ o: CodexRateLimitObservation?, now: Date) -> Bool {
+        guard let o, o.limits.reachedType != nil, now.timeIntervalSince(o.observedAt) < 3600 else { return false }
+        let full = o.limits.windows.filter { ($0.usedPercent ?? 0) >= 99.5 }
+        return full.isEmpty || full.contains { ($0.resetsAt ?? .distantFuture) > now }
+    }
+
+    private static func usageWindow(_ w: RateWindowObservation, minutes: Int, from o: CodexRateLimitObservation) -> UsageWindow {
+        let m = Double(minutes)
+        return UsageWindow(id: minutes == 0 ? "codex.usage" : "codex.\(minutes)",
+                           kind: minutes == 0 ? .other("Usage") : WindowLabeler.kind(minutes: m),
+                           label: minutes == 0 ? "Usage" : WindowLabeler.label(minutes: m),
+                           usedPercent: w.usedPercent, resetsAt: w.resetsAt, windowDuration: minutes == 0 ? nil : m * 60,
+                           source: o.source, fetchedAt: o.observedAt)
+    }
+
+    static func creditText(_ c: CodexCredits) -> String? {
+        if c.unlimited { return "Unlimited" }
+        guard c.hasCredits else { return nil }
+        guard let balance = c.balance.flatMap({ Double($0.trimmingCharacters(in: .whitespaces)) }),
+              balance.isFinite, balance > 0, balance < 1e15 else { return "Available" }
+        return "\(Int64(balance.rounded())) credits"
+    }
+
+    private static func spendRow(_ s: CodexSpendLimit, from o: CodexRateLimitObservation) -> (UsageWindow?, UsageNote?) {
+        let label = s.unit == .usd ? "Monthly spend" : "Monthly credit limit"
+        let suffix = s.unit == .usd ? "" : " credits"
+        guard let used = amount(s.used, s.unit) else { return (nil, nil) }
+        if s.limit == "unlimited" {
+            return (nil, UsageNote(id: spendID, label: label, value: "\(used)\(suffix) used · No limit"))
         }
-        windows.sort { ($0.windowDuration ?? 0) < ($1.windowDuration ?? 0) }
-        let plan = planLabel(codex.lazy.compactMap(\.limits.planType).first)
-        let fresh = now.timeIntervalSince(newest.observedAt) < 3600
-        let reached = fresh && newest.limits.reachedType != nil
-        return (windows, plan, reached || windows.contains { ($0.usedPercent ?? 0) >= 100 }, newest.observedAt)
+        guard let limit = amount(s.limit, s.unit) else { return (nil, nil) }
+        // Codex rounds down: "0 % left" while the limit isn't reached means a little is left.
+        let hasSliverLeft = s.remainingPercent <= 0 && s.reached == false
+        var row = UsageWindow(id: spendID, kind: .other(label), label: label,
+                              usedPercent: hasSliverLeft ? 99.5 : min(max(100 - s.remainingPercent, 0), 100), resetsAt: s.resetsAt,
+                              windowDuration: nil, source: o.source, fetchedAt: o.observedAt)
+        row.detail = "\(used) of \(limit)\(suffix) used"
+        row.hasSliverLeft = hasSliverLeft
+        return (row, nil)
+    }
+
+    static func amount(_ raw: String, _ unit: CodexSpendLimit.Unit) -> String? {
+        guard let v = Decimal(string: raw.trimmingCharacters(in: .whitespaces), locale: Locale(identifier: "en_US_POSIX")),
+              v.isFinite, v >= 0 else { return nil }
+        switch unit {
+        case .usd:
+            if v > 0, v < Decimal(string: "0.01")! { return "<$0.01" }
+            return "$" + v.formatted(.number.precision(.fractionLength(2)).grouping(.never)
+                .rounded(rule: .toNearestOrAwayFromZero).locale(Locale(identifier: "en_US")))
+        case .credits:
+            return v.formatted(.number.precision(.fractionLength(0)).rounded(rule: .toNearestOrAwayFromZero)
+                .locale(Locale(identifier: "en_US")))
+        }
     }
 }
 
@@ -157,7 +275,13 @@ public enum CodexAppServerClient {
 
         var toChild: [Int32] = [0, 0]
         var fromChild: [Int32] = [0, 0]
-        guard pipe(&toChild) == 0, pipe(&fromChild) == 0 else { return .failure(.spawn("pipe")) }
+        guard pipe(&toChild) == 0 else { return .failure(.spawn("pipe")) }
+        guard pipe(&fromChild) == 0 else {
+            toChild.forEach { close($0) }
+            return .failure(.spawn("pipe"))
+        }
+        // Writing to a child that already quit must fail with EPIPE, not kill us with SIGPIPE.
+        _ = fcntl(toChild[1], F_SETNOSIGPIPE, 1)
 
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -238,8 +362,9 @@ public enum CodexAppServerClient {
             }
         }
 
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         let initParams: [String: Any] = [
-            "clientInfo": ["name": "claudexbar", "title": "ClaudexBar", "version": "0.1.0"],
+            "clientInfo": ["name": "claudexbar", "title": "ClaudexBar", "version": version],
             "capabilities": NSNull(),
         ]
         guard send(["id": 1, "method": "initialize", "params": initParams]) else { return .failure(.exited) }
@@ -304,7 +429,7 @@ public actor CodexUsageProvider {
         public var useAPI = true
         public var useAppServerFallback = true
         public var activeInterval: TimeInterval = 300
-        public var idleInterval: TimeInterval = 900
+        public var idleInterval: TimeInterval = 600
         public var minimumInterval: TimeInterval = 60
         public var userAgent = "ClaudexBar/0.1"
         public init() {}
@@ -362,14 +487,26 @@ public actor CodexUsageProvider {
     }
 
     public func setActive(_ value: Bool) { active = value }
-    public func setUseAPI(_ value: Bool) {
+
+    /// Takes effect at once: the numbers from the API disappear, or are fetched.
+    public func setUseAPI(_ value: Bool) async {
+        guard value != options.useAPI else { return }
         options.useAPI = value
-        if !value { observations[.codexWham] = nil; observations[.codexAppServer] = nil }
+        if value {
+            lastAttempt = .distantPast
+            await tick(force: true)
+        } else {
+            observations[.codexWham] = nil
+            observations[.codexAppServer] = nil
+            problem = nil
+            emit()
+        }
     }
 
     /// Rate limits Codex logged in a rollout (arrives instantly while a turn runs).
     public func ingest(_ observation: CodexRateLimitObservation) {
         let current = observations[observation.source]
+        guard observation.limits.replaces(current?.limits) else { return }
         if current == nil || observation.observedAt > current!.observedAt {
             observations[observation.source] = observation
             emit()
@@ -401,6 +538,7 @@ public actor CodexUsageProvider {
             if let id = auth.accountID { headers["ChatGPT-Account-Id"] = id }
             let url = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
             let result = await http.get(url, headers: headers, timeout: 15)
+            guard options.useAPI else { return }   // switched off while the request was running
             let jitter = Double.random(in: 0...1)
             switch result {
             case let .success(r) where r.status == 200:
@@ -444,7 +582,9 @@ public actor CodexUsageProvider {
         }
         guard !codexRunning, let binary = CodexBinaryLocator.find(fs: fs) else { return }
         appServerLastAttempt = now
-        switch await CodexAppServerClient.readRateLimits(binary: binary, codexHome: nil) {
+        let result = await CodexAppServerClient.readRateLimits(binary: binary, codexHome: paths.home)
+        guard options.useAPI else { return }
+        switch result {
         case let .success(obs):
             observations[.codexAppServer] = obs
             appServerFailures = 0
@@ -462,16 +602,18 @@ public actor CodexUsageProvider {
         let now = clock()
         let merged = CodexUsageParser.merge(Array(observations.values), now: now)
         let status: UsageStatus
-        if merged.windows.isEmpty {
-            status = .unavailable(problem ?? "No usage data yet")
+        if merged.windows.isEmpty, merged.notes.isEmpty {
+            let answered = observations[.codexWham] != nil || observations[.codexAppServer] != nil
+            status = .unavailable(problem ?? (answered ? "No limits for this account" : "No usage data yet"))
         } else if let newest = merged.newest {
             let freshSource = observations.values.contains { $0.source != .codexRollout && $0.observedAt == newest }
             status = now.timeIntervalSince(newest) > (freshSource ? 15 * 60 : 30 * 60) ? .stale(since: newest) : .ok
         } else {
             status = .ok
         }
-        let usage = ProviderUsage(provider: .codex, plan: merged.plan, windows: merged.windows,
+        var usage = ProviderUsage(provider: .codex, plan: merged.plan, windows: merged.windows,
                                   limitReached: merged.limitReached, status: status, lastSuccessAt: merged.newest)
+        usage.notes = merged.notes
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)

@@ -288,8 +288,10 @@ internal sealed class Glyph : Control
         if (HasRing)
         {
             double r = outer - 1;
-            ctx.DrawEllipse(null, new Pen(Palette.Track, 1.75), c, r, r);
-            if (Fraction >= 0)
+            // A ring that drains is empty at the limit; the red track still says so.
+            bool atLimit = Level == UsageLevel.Critical;
+            ctx.DrawEllipse(null, new Pen(atLimit ? new SolidColorBrush(Palette.Usage(Level), 0.45) : Palette.Track, 1.75), c, r, r);
+            if (Fraction > 0 || (Fraction == 0 && !atLimit))
             {
                 var pen = new Pen(new SolidColorBrush(Palette.Usage(Level)), 1.75, lineCap: PenLineCap.Round);
                 double f = Math.Clamp(Fraction, 0.02, 1);
@@ -361,13 +363,14 @@ internal sealed class Glyph : Control
 internal sealed class UsageBar : Panel
 {
     private readonly Border _fill = new() { HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(2), Height = 4 };
+    private readonly Border _track = new() { Background = Palette.Track, CornerRadius = new CornerRadius(2), Height = 4 };
     private double _fraction = -1;
 
     public UsageBar()
     {
         Height = 4;
         VerticalAlignment = VerticalAlignment.Center;
-        Children.Add(new Border { Background = Palette.Track, CornerRadius = new CornerRadius(2), Height = 4 });
+        Children.Add(_track);
         Children.Add(_fill);
     }
 
@@ -375,7 +378,9 @@ internal sealed class UsageBar : Panel
     {
         _fraction = fraction ?? -1;
         _fill.Background = new SolidColorBrush(Palette.Usage(level));
-        _fill.IsVisible = fraction is not null;
+        bool atLimit = level == UsageLevel.Critical;
+        _track.Background = atLimit ? new SolidColorBrush(Palette.Usage(level), 0.35) : Palette.Track;
+        _fill.IsVisible = fraction > 0 || (fraction is not null && !atLimit);
         InvalidateArrange();
     }
 

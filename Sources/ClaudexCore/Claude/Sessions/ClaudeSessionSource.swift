@@ -91,7 +91,8 @@ public actor ClaudeSessionSource {
     // MARK: - Event handling
 
     private func handle(_ batch: [FSEventsWatcher.Event]) {
-        let sessionsPrefix = paths.sessionsDir + "/"
+        let sessionsDir = fs.realpath(paths.sessionsDir)   // file events carry resolved paths
+        let sessionsPrefix = sessionsDir + "/"
         for event in batch {
             if event.requiresRescan {
                 registryDirty = true
@@ -99,8 +100,8 @@ public actor ClaudeSessionSource {
                 continue
             }
             let path = event.path
-            if path.hasPrefix(sessionsPrefix) || path == paths.sessionsDir {
-                if path.hasSuffix(".json") || path == paths.sessionsDir { registryDirty = true }
+            if path.hasPrefix(sessionsPrefix) || path == sessionsDir {
+                if path.hasSuffix(".json") || path == sessionsDir { registryDirty = true }
                 continue
             }
             if path.hasSuffix(".jsonl") {

@@ -12,7 +12,8 @@ final class ScreenCoordinator {
     private let options: LaunchOptions
     var menuProvider: (() -> NSMenu?)?
     var onExpand: (() -> Void)?
-    var peekSound: (PeekEvent) -> Void = { _ in }
+    /// Every island is hidden because a full-screen app is in front.
+    var isHiddenForFullScreen: Bool { !controllers.isEmpty && controllers.values.allSatisfy(\.isHiddenForFullScreen) }
     private var observers: [NSObjectProtocol] = []
     private var rebuildTask: Task<Void, Never>?
     private var fullScreenTask: Task<Void, Never>?
@@ -122,7 +123,6 @@ final class ScreenCoordinator {
                 c.model.forceReduceMotion = options.forceReduceMotion
                 c.menuProvider = menuProvider
                 c.onExpand = { [weak self] in self?.onExpand?() }
-                c.peekSound = { [weak self] e in self?.peekSound(e) }
                 c.show()
                 controllers[geometry.displayID] = c
             }

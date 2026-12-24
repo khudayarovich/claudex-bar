@@ -17,12 +17,46 @@ public struct RateWindowObservation: Sendable, Hashable {
     public var resetsAt: Date?
 }
 
+public struct CodexCredits: Sendable, Hashable {
+    public var hasCredits: Bool
+    public var unlimited: Bool
+    public var balance: String?
+}
+
+/// A monthly spend limit set for the account or workspace.
+public struct CodexSpendLimit: Sendable, Hashable {
+    public enum Unit: Sendable, Hashable { case credits, usd }
+    public var unit: Unit
+    /// Decimal text, or "unlimited".
+    public var limit: String
+    public var used: String
+    public var remainingPercent: Double
+    public var resetsAt: Date?
+    public var reached: Bool?
+}
+
 /// `token_count.rate_limits` (or an equivalent from wham/app-server).
 public struct CodexRateLimits: Sendable, Hashable {
     public var limitID: String?
     public var planType: String?
     public var windows: [RateWindowObservation]
     public var reachedType: String?
+    /// Name of a model- or feature-specific limit.
+    public var limitName: String?
+    public var credits: CodexCredits?
+    public var spend: CodexSpendLimit?
+
+    /// The plan's own limit, as opposed to one for a single model or feature.
+    public var isMain: Bool { limitID == nil || limitID == "codex" }
+    /// Carries at least one value worth showing.
+    public var hasValues: Bool { hasWindows || credits != nil || spend != nil }
+    public var hasWindows: Bool { windows.contains { $0.usedPercent != nil } }
+
+    /// Whether a newer log entry takes the place of `earlier`. Other models' limits, entries
+    /// without values, and a bare credit balance must not hide the plan's known windows.
+    public func replaces(_ earlier: CodexRateLimits?) -> Bool {
+        isMain && hasValues && (hasWindows || earlier?.hasWindows != true)
+    }
 }
 
 public struct CodexSessionMeta: Sendable, Hashable {
@@ -203,7 +237,7 @@ public enum CodexRecordDecoder {
                 return .turnAborted(turnID: p.turnID, at: p.completedAt.flatMap(TimeParsing.epoch) ?? at, reason: p.reason)
             case "token_count":
                 return .tokenCount(rateLimits(p.rateLimits), at: at)
-            case "error", "stream_error":
+            case "error":   // "stream_error" only announces a retry
                 return .legacyError(message: p.message.map { TextSanitizer.oneLine($0, maxLength: 90) }, at: at)
             default:
                 return .other(at: at)
@@ -265,12 +299,36 @@ public enum CodexRecordDecoder {
         }
         let windows = [window(obj["primary"]), window(obj["secondary"])].compactMap { $0 }
         let reached: String? = v["rate_limit_reached_type"]?.string ?? v["rate_limit_reached_type"]?["type"]?.string
+            ?? v["rateLimitReachedType"]?.string
         return CodexRateLimits(
             limitID: v["limit_id"]?.string ?? v["limitId"]?.string,
             planType: v["plan_type"]?.string ?? v["planType"]?.string,
             windows: windows,
-            reachedType: reached
+            reachedType: reached,
+            limitName: v["limit_name"]?.string ?? v["limitName"]?.string,
+            credits: credits(v["credits"]),
+            spend: spend(v["individual_limit"] ?? v["individualLimit"],
+                         reached: v["spend_control_reached"]?.bool ?? v["spendControlReached"]?.bool)
         )
+    }
+
+    static func credits(_ v: JSONValue?) -> CodexCredits? {
+        guard let v, v.object != nil else { return nil }
+        return CodexCredits(hasCredits: (v["has_credits"] ?? v["hasCredits"])?.bool ?? false,
+                            unlimited: v["unlimited"]?.bool ?? false, balance: decimal(v["balance"]))
+    }
+
+    static func spend(_ v: JSONValue?, reached: Bool?) -> CodexSpendLimit? {
+        guard let v, let limit = decimal(v["limit"]), let used = decimal(v["used"]),
+              let remaining = (v["remaining_percent"] ?? v["remainingPercent"])?.double else { return nil }
+        return CodexSpendLimit(unit: v["unit"]?.string?.lowercased() == "usd" ? .usd : .credits,
+                               limit: limit, used: used, remainingPercent: remaining,
+                               resetsAt: TimeParsing.flexible(v["resets_at"] ?? v["resetsAt"] ?? v["reset_at"]), reached: reached)
+    }
+
+    /// Amounts arrive as decimal strings; accept plain numbers too.
+    private static func decimal(_ v: JSONValue?) -> String? {
+        v?.string ?? v?.double.map { $0 == $0.rounded() && abs($0) < 1e15 ? String(Int64($0)) : String($0) }
     }
 }
 
@@ -303,6 +361,11 @@ public struct CodexThreadState: Sendable, Equatable {
             pending.removeAll()
             activity = "Thinking…"
         case let .taskComplete(id, at, error):
+            var error = error
+            // An `error` event just before already said why this turn ended.
+            if error == nil, case let .completed(endedID, _, earlier?) = turn, id == nil || endedID == nil || id == endedID {
+                error = earlier
+            }
             turn = .completed(id: id, at: at, error: error)
             pending.removeAll()
             activity = nil
@@ -323,7 +386,7 @@ public struct CodexThreadState: Sendable, Equatable {
         case .agentMessage:
             if pending.isEmpty { activity = "Responding…" }
         case let .tokenCount(limits, at):
-            if let limits {
+            if let limits, limits.replaces(rateLimits) {
                 rateLimits = limits
                 rateLimitsAt = at
             }

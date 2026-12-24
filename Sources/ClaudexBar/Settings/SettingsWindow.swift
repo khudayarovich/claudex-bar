@@ -46,22 +46,24 @@ final class SettingsWindowController {
 
 struct SettingsView: View {
     @Bindable var prefs: Preferences
-    @State private var loginEnabled = LaunchAtLogin.status == .enabled
+    @State private var loginStatus = LaunchAtLogin.status
+
+    /// Registered but not yet approved still counts as on.
+    private var launchAtLogin: Binding<Bool> {
+        Binding(get: { loginStatus == .enabled || loginStatus == .requiresApproval },
+                set: { LaunchAtLogin.set($0); loginStatus = LaunchAtLogin.status })
+    }
 
     var body: some View {
         TabView {
             Form {
                 Section("Startup") {
-                    Toggle("Launch at login", isOn: $loginEnabled)
+                    Toggle("Launch at login", isOn: launchAtLogin)
                         .disabled(!LaunchAtLogin.isInstalledLocation)
-                        .onChange(of: loginEnabled) { _, on in
-                            LaunchAtLogin.set(on)
-                            loginEnabled = LaunchAtLogin.status == .enabled
-                        }
                     if !LaunchAtLogin.isInstalledLocation {
                         Text("Install ClaudexBar in Applications (make install) to enable this.")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if LaunchAtLogin.status == .requiresApproval {
+                    } else if loginStatus == .requiresApproval {
                         Button("Approve in System Settings…") { SMAppService.openSystemSettingsLoginItems() }
                     }
                 }
@@ -142,5 +144,9 @@ struct SettingsView: View {
             .tabItem { Label("About", systemImage: "info.circle") }
         }
         .frame(width: 500, height: 380)
+        // It can be approved or removed in System Settings meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginStatus = LaunchAtLogin.status
+        }
     }
 }

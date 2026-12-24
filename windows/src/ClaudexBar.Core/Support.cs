@@ -133,22 +133,28 @@ public sealed class SecretToken(string value)
 /// <summary>Lenient JSON access helpers: wrong types yield null instead of throwing.</summary>
 public static class Json
 {
+    /// <summary>A repeated key would otherwise throw later, when the object is first used.</summary>
+    private static readonly JsonDocumentOptions Options = new() { MaxDepth = 256, AllowDuplicateProperties = false };
+
     public static JsonNode? Parse(ReadOnlySpan<byte> utf8)
     {
-        try { return JsonNode.Parse(utf8, documentOptions: new JsonDocumentOptions { MaxDepth = 256 }); }
+        try { return JsonNode.Parse(utf8, documentOptions: Options); }
         catch (JsonException) { return null; }
     }
 
     public static JsonNode? Parse(string text)
     {
-        try { return JsonNode.Parse(text); }
+        try { return JsonNode.Parse(text, documentOptions: Options); }
         catch (JsonException) { return null; }
     }
 
-    public static string? Str(this JsonNode? n, string key) =>
-        n is JsonObject o && o[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    public static string? Str(this JsonNode? n, string key) => n.Get(key).AsStr();
 
-    public static string? AsStr(this JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    public static string? AsStr(this JsonNode? n)
+    {
+        try { return n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null; }
+        catch (InvalidOperationException) { return null; }   // half of a surrogate pair
+    }
 
     public static double? Num(this JsonNode? n, string key) => n is JsonObject o ? o[key].AsNum() : null;
 
@@ -158,7 +164,7 @@ public static class Json
         if (v.TryGetValue<double>(out var d)) return d;
         if (v.TryGetValue<long>(out var l)) return l;
         if (v.TryGetValue<int>(out var i)) return i;
-        if (v.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var p)) return p;
+        if (v.AsStr() is { } s && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var p)) return p;
         return null;
     }
 
@@ -235,16 +241,17 @@ public static class JsonSniff
                     case (byte)'n': output.Add(10); break;
                     case (byte)'t': output.Add(9); break;
                     case (byte)'r': output.Add(13); break;
-                    case (byte)'u' when i + 5 < data.Length:
-                        var hex = Encoding.ASCII.GetString(data.Slice(i + 2, 4));
-                        if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var code))
+                    case (byte)'u' when Hex4(data, i + 2) is { } code:
+                        i += 6;
+                        // Characters outside the BMP are written as two escapes.
+                        if (code is >= 0xD800 and <= 0xDBFF && i + 1 < data.Length && data[i] == '\\' && data[i + 1] == 'u'
+                            && Hex4(data, i + 2) is { } low and >= 0xDC00 and <= 0xDFFF)
                         {
-                            output.AddRange(Encoding.UTF8.GetBytes(char.ConvertFromUtf32(code is >= 0xD800 and <= 0xDFFF ? 0xFFFD : code)));
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                             i += 6;
-                            continue;
                         }
-                        output.Add(e);
-                        break;
+                        output.AddRange(Encoding.UTF8.GetBytes(char.ConvertFromUtf32(code is >= 0xD800 and <= 0xDFFF ? 0xFFFD : code)));
+                        continue;
                     default: output.Add(e); break;
                 }
                 i += 2;
@@ -255,6 +262,10 @@ public static class JsonSniff
         }
         return null;
     }
+
+    private static int? Hex4(ReadOnlySpan<byte> data, int start) =>
+        start + 4 <= data.Length && int.TryParse(Encoding.ASCII.GetString(data.Slice(start, 4)), NumberStyles.AllowHexSpecifier,
+            CultureInfo.InvariantCulture, out var v) ? v : null;
 }
 
 public static class PathUtil

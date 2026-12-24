@@ -69,6 +69,10 @@ public actor ClaudeCredentialReader {
     private let credentialsFile: String
     private var lastStamp: String?
     private var cached: ClaudeCredential?
+    /// Reading the secret failed (locked Keychain, dismissed prompt): try again later, but
+    /// only a few times per item so the user is never asked over and over.
+    private var retryAt: Date?
+    private var failures = 0
     private let fs: FileSystemReading
 
     public init(service: String = "Claude Code-credentials", account: String = NSUserName(),
@@ -85,10 +89,20 @@ public actor ClaudeCredentialReader {
         if let attrs, attrs.status == 0 {
             let stamp = ClaudeCredentialParser.modificationStamp(String(decoding: attrs.stdout, as: UTF8.self))
             // Unchanged item: reuse the last result (even "no usable token") without reading the secret.
-            if let stamp, stamp == lastStamp { return (cached, false) }
+            if let stamp {
+                if stamp != lastStamp { failures = 0 }
+                if stamp == lastStamp, retryAt.map({ Date() < $0 }) ?? true { return (cached, false) }
+            }
             let secret = await CommandRunner.run("/usr/bin/security",
                                                  ["find-generic-password", "-s", service, "-a", account, "-w"])
             let parsed = secret.flatMap { $0.status == 0 ? ClaudeCredentialParser.parse($0.stdout) : nil }
+            if secret?.status == 0 {
+                failures = 0
+                retryAt = nil
+            } else {
+                failures += 1
+                retryAt = failures <= 3 ? Date().addingTimeInterval(1800) : nil
+            }
             let changed = parsed != cached
             lastStamp = stamp
             cached = parsed
@@ -273,7 +287,9 @@ public actor ClaudeUsageProvider {
     private var cacheStat: FileStat?
     private var accountStat: FileStat?
     private var organization: String?
-    private var plan: String?
+    /// From the login Claude Code uses, and from its account file (used until a login is read).
+    private var credentialPlan: String?
+    private var accountPlan: String?
     private var backoff = BackoffPolicy()
     private var nextAPIAttempt: Date = .distantPast
     private var lastAPIAttempt: Date = .distantPast
@@ -319,9 +335,19 @@ public actor ClaudeUsageProvider {
 
     public func setActive(_ value: Bool) { active = value }
     public func setUserAgentVersion(_ v: String) { userAgentVersion = v }
-    public func setUseAPI(_ value: Bool) {
+
+    /// Takes effect at once: the numbers from the API disappear, or are fetched.
+    public func setUseAPI(_ value: Bool) async {
+        guard value != options.useAPI else { return }
         options.useAPI = value
-        if !value { apiReading = nil }
+        if value {
+            lastAPIAttempt = .distantPast
+            await tick(forceAPI: true)
+        } else {
+            apiReading = nil
+            apiProblem = nil
+            emit()
+        }
     }
 
     /// Refresh now (e.g. the island was expanded), respecting backoff and the minimum interval.
@@ -343,8 +369,17 @@ public actor ClaudeUsageProvider {
             accountStat = st
             if let data = fs.readAll(paths.accountFile, maxBytes: 16 << 20),
                let root = try? JSONDecoder().decode(JSONValue.self, from: data) {
-                organization = root["oauthAccount"]?["organizationUuid"]?.string
-                plan = plan ?? ClaudeUsageParser.planLabel(
+                let current = root["oauthAccount"]?["organizationUuid"]?.string
+                if current != organization {
+                    // Another account: its numbers are in different samples of the cache.
+                    if organization != nil {
+                        apiReading = nil
+                        credentialPlan = nil
+                    }
+                    organization = current
+                    cacheStat = nil
+                }
+                accountPlan = ClaudeUsageParser.planLabel(
                     subscriptionType: root["oauthAccount"]?["organizationType"]?.string,
                     tier: root["oauthAccount"]?["organizationRateLimitTier"]?.string)
             }
@@ -377,7 +412,7 @@ public actor ClaudeUsageProvider {
             return
         }
         if let p = ClaudeUsageParser.planLabel(subscriptionType: credential.subscriptionType, tier: credential.rateLimitTier) {
-            plan = p
+            credentialPlan = p
         }
         let headers = credential.token.withValue { token in
             [
@@ -389,6 +424,7 @@ public actor ClaudeUsageProvider {
         }
         let url = URL(string: "https://api.anthropic.com/api/oauth/usage")!
         let result = await http.get(url, headers: headers, timeout: 15)
+        guard options.useAPI else { return }   // switched off while the request was running
         let jitter = Double.random(in: 0...1)
         switch result {
         case let .success(response) where response.status == 200:
@@ -424,12 +460,14 @@ public actor ClaudeUsageProvider {
         if windows.isEmpty {
             status = .unavailable(apiProblem ?? "No usage data yet")
         } else if let newest {
-            let staleAfter: TimeInterval = newest == apiReading?.observedAt ? 6 * 60 : 45 * 60
+            // Two missed polls, whatever the current polling pace is.
+            let interval = active ? options.activeInterval : options.idleInterval
+            let staleAfter: TimeInterval = newest == apiReading?.observedAt ? 2 * interval : 45 * 60
             status = now.timeIntervalSince(newest) > staleAfter ? .stale(since: newest) : .ok
         } else {
             status = .ok
         }
-        let usage = ProviderUsage(provider: .claude, plan: plan, windows: windows,
+        let usage = ProviderUsage(provider: .claude, plan: credentialPlan ?? accountPlan, windows: windows,
                                   limitReached: windows.contains { ($0.usedPercent ?? 0) >= 100 },
                                   status: status, lastSuccessAt: newest)
         if usage != lastEmitted {

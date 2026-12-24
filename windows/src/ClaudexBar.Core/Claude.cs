@@ -11,11 +11,12 @@ public sealed record ClaudePaths(string Home, string DesktopSupport, string Acco
     public static ClaudePaths Standard()
     {
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var home = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } dir ? dir : Path.Combine(user, ".claude");
+        var custom = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } dir ? dir : null;
+        var home = custom ?? Path.Combine(user, ".claude");
         string desktop = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude")
             : Path.Combine(user, "Library", "Application Support", "Claude");
-        return new ClaudePaths(home, desktop, Path.Combine(user, ".claude.json"))
+        return new ClaudePaths(home, desktop, Path.Combine(custom ?? user, ".claude.json"))
         {
             AlternateDesktopSupport = OperatingSystem.IsWindows()
                 ? MsixDesktopSupport(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages"))

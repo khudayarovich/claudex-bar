@@ -111,6 +111,13 @@ public enum Paths {
         }
     }
 
+    /// A folder from an environment variable: nil when unset or empty, `~` expanded.
+    static func folder(_ value: String?, home: String) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        if value == "~" { return home }
+        return value.hasPrefix("~/") ? join(home, String(value.dropFirst(2))) : value
+    }
+
     /// Last path component without touching the file system.
     public static func basename(_ path: String) -> String {
         var p = Substring(path)

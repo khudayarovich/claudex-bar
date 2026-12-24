@@ -78,6 +78,59 @@ public enum Formatters {
         guard let v else { return "—" }
         return "\(Int(v.rounded()))%"
     }
+
+    // MARK: Per provider
+
+    /// "32%" for Claude; "68% left" for Codex.
+    public static func usage(_ w: UsageWindow, _ provider: Provider) -> String {
+        guard provider.showsRemainingUsage else { return percent(w.usedPercent) }
+        guard let left = w.remainingPercent else { return "—" }
+        return w.hasSliverLeft ? "<1% left" : "\(Int(left.rounded(.toNearestOrEven)))% left"
+    }
+
+    /// "resets in 2h 13m" for Claude; "resets 12:44 on 28 Dec" for Codex.
+    public static func reset(_ w: UsageWindow, _ provider: Provider, now: Date, clock: ClockStyle = .system) -> String? {
+        guard provider.showsRemainingUsage, !w.isReset else { return reset(w, now: now) }
+        guard let r = w.resetsAt, r > now else { return nil }
+        return "resets " + clock.text(r, now: now)
+    }
+
+    /// The same for tight columns: "↻ 2h 13m", "↻ 12:44 on 28 Dec".
+    public static func shortReset(_ w: UsageWindow, _ provider: Provider, now: Date, clock: ClockStyle = .system) -> String? {
+        guard provider.showsRemainingUsage, !w.isReset else { return shortReset(w, now: now) }
+        guard let r = w.resetsAt, r > now else { return nil }
+        return "↻ " + clock.text(r, now: now)
+    }
+}
+
+/// Reset times the way Codex writes them: "14:05" today, "14:05 on 28 Dec" on other days,
+/// or "2:05 PM" when the system uses a 12-hour clock.
+public struct ClockStyle: Sendable {
+    public var calendar: Calendar
+    public var uses24Hour: Bool
+
+    public init(calendar: Calendar, uses24Hour: Bool) {
+        self.calendar = calendar
+        self.uses24Hour = uses24Hour
+    }
+
+    public static var system: ClockStyle {
+        let hour = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .autoupdatingCurrent) ?? "HH"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        return ClockStyle(calendar: calendar, uses24Hour: !hour.contains("a"))
+    }
+
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    public func text(_ date: Date, now: Date) -> String {
+        let c = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        let hour = c.hour ?? 0, minute = String(format: "%02d", c.minute ?? 0)
+        let time = uses24Hour ? String(format: "%02d", hour) + ":" + minute
+            : "\(hour % 12 == 0 ? 12 : hour % 12):\(minute) \(hour < 12 ? "AM" : "PM")"
+        if calendar.isDate(date, inSameDayAs: now) { return time }
+        return "\(time) on \(c.day ?? 1) \(Self.months[((c.month ?? 1) - 1) % 12])"
+    }
 }
 
 public enum UsageLevel: Sendable, Equatable {
@@ -137,25 +190,26 @@ public struct PeekEvent: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Turns snapshot changes into peek events. The first snapshot after launch never peeks.
+/// Turns snapshot changes into peek events. What a provider first reports after launch never peeks.
 public struct PeekEventDetector: Sendable {
     public var finishedMinimumTurn: TimeInterval = 20
     public var thresholds: [Double] = [80, 100]
     private var previous: [String: AgentSession] = [:]
-    private var sessionsInitialized = false
-    private var usageSeen: [String: Double] = [:]
-    private var usageInitialized = false
+    private var reported: Set<Provider> = []
+    /// Highest threshold already announced per window (0 = none).
+    private var announced: [String: Double] = [:]
 
     public init() {}
 
-    public mutating func diff(sessions: [AgentSession], now: Date) -> [PeekEvent] {
+    /// `reporting` lists the providers whose first scan is done; nil means every provider with sessions.
+    public mutating func diff(sessions: [AgentSession], reporting: Set<Provider>? = nil, now: Date) -> [PeekEvent] {
         defer {
-            previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-            sessionsInitialized = true
+            previous = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            reported.formUnion(reporting ?? [])
+            reported.formUnion(sessions.map(\.provider))
         }
-        guard sessionsInitialized else { return [] }
         var events: [PeekEvent] = []
-        for s in sessions {
+        for s in sessions where reported.contains(s.provider) {
             let prev = previous[s.id]
             let name = "\(s.provider.displayName) · \(s.project ?? s.title)"
             switch s.state {
@@ -191,23 +245,28 @@ public struct PeekEventDetector: Sendable {
     public mutating func diff(usage: UsageSnapshot, now: Date) -> [PeekEvent] {
         var events: [PeekEvent] = []
         for provider in Provider.allCases {
-            for w in usage[provider].windows {
+            for w in usage[provider].windows where !w.isExtra {
                 guard let v = w.usedPercent else { continue }
                 let key = "\(provider.rawValue):\(w.id)"
-                let old = usageSeen[key]
-                usageSeen[key] = v
-                guard usageInitialized, let old else { continue }
-                for t in thresholds where old < t && v >= t {
-                    let reset = Formatters.reset(w, now: now).map { " · \($0)" } ?? ""
-                    events.append(PeekEvent(key: "usage:\(key)", kind: .usage, provider: provider,
-                                            lamp: t >= 100 ? .red : .yellow,
-                                            title: "\(provider.displayName) \(w.label) at \(Int(t))%",
-                                            detail: (t >= 100 ? "limit reached" : "usage is high") + reset,
-                                            sessionID: nil, createdAt: now))
+                let crossed = thresholds.last { v >= $0 } ?? 0
+                guard let before = announced[key] else {
+                    announced[key] = crossed
+                    continue
+                }
+                if crossed > before {
+                    announced[key] = crossed
+                    let reset = Formatters.reset(w, provider, now: now).map { " · \($0)" } ?? ""
+                    let name = "\(provider.displayName) \(w.label)"
+                    events.append(PeekEvent(
+                        key: "usage:\(key)", kind: .usage, provider: provider, lamp: crossed >= 100 ? .red : .yellow,
+                        title: provider.showsRemainingUsage ? "\(name): \(Formatters.usage(w, provider))" : "\(name) at \(Int(crossed))%",
+                        detail: (crossed >= 100 ? "limit reached" : "usage is high") + reset, sessionID: nil, createdAt: now))
+                } else if v < before - 5 {
+                    // Clearly back below, not just two sources rounding differently.
+                    announced[key] = crossed
                 }
             }
         }
-        if !usage.claude.windows.isEmpty || !usage.codex.windows.isEmpty { usageInitialized = true }
         return events
     }
 }
@@ -237,6 +296,7 @@ public struct PeekQueue: Sendable {
         if var cur = current, cur.key == e.key {
             cur.title = e.title
             cur.detail = e.detail
+            cur.lamp = e.lamp
             current = cur
             if !isHeld { deadline = max(deadline ?? now, now.addingTimeInterval(2)) }
             return .show(cur)

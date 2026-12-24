@@ -21,7 +21,7 @@ internal static class Metrics
     public const double Band = 30, Center = 36, Ear = 72;
     public const double CollapsedShoulder = 6, CollapsedBottom = 10;
     public const double PeekShoulder = 8, PeekBottom = 16, PeekLine = 30, PeekMax = 480;
-    public const double ExpShoulder = 14, ExpBottom = 22, ExpWidth = 560;
+    public const double ExpShoulder = 14, ExpBottom = 22, ExpWidth = 620;
     public const double TopGap = 8, UsageChrome = 26, UsageRow = 18, SectionGap = 10, Row = 34, Empty = 44, Footer = 26, BottomPad = 12;
     public const double Margin = 18;
 
@@ -48,11 +48,13 @@ internal sealed class IslandWindow : Window
     private bool _pinned, _hovering, _suppressHover, _hiddenForFullScreen;
     private PeekEvent? _peek;
     private int _transition;
-    private DispatcherTimer? _hoverTimer, _peekTimer, _pinTimer;
+    private DispatcherTimer? _hoverTimer, _peekTimer, _pinTimer, _clockTimer;
+    /// <summary>Texts in the open panel that change with time alone ("42s", "Updated 3m ago").</summary>
+    private readonly List<(TextBlock Block, Func<string> Text)> _clocks = [];
 
     public IslandMode Mode => _mode;
     public bool Pinned => _pinned;
-    public Action<PeekEvent>? PeekSound { get; set; }
+    public bool IsHiddenForFullScreen => _hiddenForFullScreen;
 
     private readonly bool _animate;
 
@@ -231,6 +233,23 @@ internal sealed class IslandWindow : Window
         _right.Update(_vm.Codex, mode == IslandMode.Expanded, _settings.ShowUsageRing, _reduceMotion);
         ApplyLayout(mode, animate: true);
         if (pinned) StartPinWatch(); else _pinTimer?.Stop();
+        if (mode == IslandMode.Expanded) StartClock(); else _clockTimer?.Stop();
+    }
+
+    private void StartClock()
+    {
+        _clockTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
+        {
+            foreach (var (block, text) in _clocks) block.Text = text();
+        });
+        _clockTimer.Start();
+    }
+
+    private TextBlock Clock(TextBlock block, Func<string> text)
+    {
+        block.Text = text();
+        _clocks.Add((block, text));
+        return block;
     }
 
     private void FadeIn(Control c)
@@ -325,10 +344,8 @@ internal sealed class IslandWindow : Window
         switch (effect.Kind)
         {
             case PeekQueue.EffectKind.Show when effect.Event is { } e:
-                bool isNew = _peek?.Id != e.Id;
                 _peek = e;
                 Present(IslandMode.Peek);
-                if (isNew) PeekSound?.Invoke(e);
                 SchedulePeekTimer();
                 break;
             case PeekQueue.EffectKind.Hide:
@@ -396,6 +413,7 @@ internal sealed class IslandWindow : Window
 
     private Control BuildExpanded()
     {
+        _clocks.Clear();
         var panel = new StackPanel { Margin = new Thickness(12, 0) };
         panel.Children.Add(new Border { Height = Metrics.TopGap });
         int usageRows = _vm.UsageRowCount;
@@ -435,8 +453,18 @@ internal sealed class IslandWindow : Window
         Height = 1, Fill = Palette.Separator, Margin = new Thickness(0, (Metrics.SectionGap - 1) / 2),
     };
 
+    private const double MaxLabelWidth = 80;
+
+    private static double LabelWidth(string label) => Math.Ceiling(new FormattedText(label, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+        new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Medium), 10.5, Brushes.White).Width) + 1;
+
     private Control UsageCard(ProviderSummary s, int rows)
     {
+        // Wide enough for the longest ordinary label ("Weekly · Opus"). Longer ones, such as model names, take
+        // the room they need on their own row and leave the reset time to the tooltip.
+        double labelWidth = s.Usage.Where(r => !r.IsNote).Select(r => LabelWidth(r.Label)).Where(w => w <= MaxLabelWidth).Append(40).Max();
+        bool remaining = s.Provider.ShowsRemainingUsage();
+        double percentWidth = remaining ? 53 : 36, resetWidth = remaining ? (ClockStyle.System.Uses24Hour ? 104 : 120) : 62;
         var card = new StackPanel();
         var header = new StackPanel
         {
@@ -454,21 +482,30 @@ internal sealed class IslandWindow : Window
             card.Children.Add(new TextBlock { Text = s.UsageNote ?? "No usage data", FontSize = 10.5, Foreground = Palette.Tertiary, Height = Metrics.UsageRow });
         foreach (var r in s.Usage.Take(rows))
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("46,*,40,62"), Height = Metrics.UsageRow };
-            var bar = new UsageBar { Margin = new Thickness(0, 0, 8, 0) };
-            bar.Set(r.Fraction, r.Level);
+            bool wide = r.IsNote || LabelWidth(r.Label) > MaxLabelWidth;
+            var row = new DockPanel { Height = Metrics.UsageRow, Background = Brushes.Transparent };
+            ToolTip.SetTip(row, r.Help);
+            var label = Text(r.Label, 10.5, Palette.Secondary, FontWeight.Medium);
+            if (wide) label.MaxWidth = 170; else label.Width = labelWidth;
+            DockPanel.SetDock(label, Dock.Left);
+            row.Children.Add(label);
+            if (!wide)
+            {
+                var reset = Text(r.ResetText ?? "", 9.5, Palette.Tertiary);
+                reset.Width = resetWidth;
+                reset.Padding = new Thickness(8, 0, 0, 0);
+                DockPanel.SetDock(reset, Dock.Right);
+                row.Children.Add(reset);
+            }
             var pct = Text(r.PercentText, 10.5, Palette.Primary, FontWeight.SemiBold);
-            pct.HorizontalAlignment = HorizontalAlignment.Right;
-            var reset = Text(r.ResetText ?? "", 9.5, Palette.Tertiary);
-            reset.Margin = new Thickness(8, 0, 0, 0);
-            grid.Children.Add(Text(r.Label, 10.5, Palette.Secondary, FontWeight.Medium));
-            Grid.SetColumn(bar, 1);
-            grid.Children.Add(bar);
-            Grid.SetColumn(pct, 2);
-            grid.Children.Add(pct);
-            Grid.SetColumn(reset, 3);
-            grid.Children.Add(reset);
-            card.Children.Add(grid);
+            pct.MinWidth = percentWidth;
+            pct.TextAlignment = TextAlignment.Right;
+            DockPanel.SetDock(pct, Dock.Right);
+            row.Children.Add(pct);
+            var bar = new UsageBar { Margin = new Thickness(7, 0), IsVisible = !r.IsNote };
+            bar.Set(r.Fraction, r.Level);
+            row.Children.Add(bar);
+            card.Children.Add(row);
         }
         return card;
     }
@@ -492,7 +529,8 @@ internal sealed class IslandWindow : Window
             VerticalAlignment = VerticalAlignment.Center, Spacing = 2,
             Children =
             {
-                new TextBlock { Text = Formatters.Elapsed(r.Since, DateTimeOffset.UtcNow), FontSize = 10.5, Foreground = Palette.Secondary, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Right },
+                Clock(new TextBlock { FontSize = 10.5, Foreground = Palette.Secondary, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Right },
+                    () => Formatters.Elapsed(r.Since, DateTimeOffset.UtcNow)),
                 new TextBlock { Text = r.Badge, FontSize = 9, Foreground = Palette.Tertiary, HorizontalAlignment = HorizontalAlignment.Right },
             },
         };
@@ -515,11 +553,11 @@ internal sealed class IslandWindow : Window
 
     private Control Footer()
     {
-        var updated = _vm.LastUpdate is { } d
+        string Updated() => _vm.LastUpdate is { } d
             ? (Formatters.Elapsed(d, DateTimeOffset.UtcNow) is var e && e == "now" ? "Updated just now" : $"Updated {e} ago")
             : "Starting…";
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Height = Metrics.Footer, Margin = new Thickness(6, 0) };
-        grid.Children.Add(Text(updated, 10, Palette.Tertiary));
+        grid.Children.Add(Clock(Text("", 10, Palette.Tertiary), Updated));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(IconButton(Icons.Refresh, "Refresh now", _actions.Refresh));
         buttons.Children.Add(IconButton(Icons.Pin, _pinned ? "Unpin" : "Keep open", TogglePin));

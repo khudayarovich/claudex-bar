@@ -20,7 +20,11 @@ internal static class SnapshotRenderer
             ("collapsed-all-lit", "all-lit", IslandMode.Collapsed, null),
             ("peek-approval", "attention", IslandMode.Peek,
                 new PeekEvent("a", PeekKind.Attention, Provider.Claude, LampColor.Red, "Claude · api-server", "needs approval — Bash", null, now)),
+            ("peek-usage-codex", "mixed", IslandMode.Peek,
+                new PeekEvent("u", PeekKind.Usage, Provider.Codex, LampColor.Yellow, "Codex 5h: 20% left", "usage is high · resets 14:05", null, now)),
             ("expanded-mixed", "mixed", IslandMode.Expanded, null),
+            ("expanded-limits", "limits", IslandMode.Expanded, null),
+            ("expanded-extras", "extras", IslandMode.Expanded, null),
             ("expanded-all-lit", "all-lit", IslandMode.Expanded, null),
             ("expanded-idle", "idle", IslandMode.Expanded, null),
         ];
@@ -28,7 +32,7 @@ internal static class SnapshotRenderer
         {
             var vm = new IslandViewModel();
             vm.Apply(new SessionSnapshot(now, DemoScenarios.Sessions(c.Scenario, now)));
-            vm.Apply(DemoScenarios.Usage(now, codexWeek: c.Scenario == "all-lit" ? 44 : 63));
+            vm.Apply(DemoScenarios.Usage(c.Scenario, now));
             var window = new IslandWindow(vm, new AppSettings(), new IslandActions(_ => { }, () => { }, () => { }, () => { }),
                 reduceMotion: true, snapshot: true);
             if (c.Peek is { } p) window.Enqueue([p]);

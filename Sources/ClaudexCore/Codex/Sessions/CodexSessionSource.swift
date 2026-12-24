@@ -29,6 +29,11 @@ public actor CodexSessionSource {
     private var trackers: [String: RolloutTracker] = [:]
     private var index: [String: CodexThreadInfo] = [:]
     private var indexRefreshedAt: Date = .distantPast
+    /// Ids already looked up, so one that isn't in Codex's database isn't searched on every refresh.
+    private var indexedIDs: Set<String> = []
+    /// When a log of a thread that isn't loaded last made us look for its owner.
+    private var unknownThreads: [String: Date] = [:]
+    private var locksPrefix = ""
     private var ownerApps: [Int32: String?] = [:]
     private var watcher: FSEventsWatcher?
     private let exitWatcher = ProcessExitWatcher()
@@ -69,6 +74,7 @@ public actor CodexSessionSource {
     public func start() {
         guard !started else { return }
         started = true
+        locksPrefix = fs.realpath(paths.locksDir)   // file events carry resolved paths
         let watchPaths = [paths.sessionsDir, paths.locksDir].filter { fs.stat($0)?.isDirectory == true }
         if !watchPaths.isEmpty {
             let watcher = FSEventsWatcher(paths: watchPaths)
@@ -112,7 +118,7 @@ public actor CodexSessionSource {
     // MARK: - Events
 
     private func handle(_ batch: [FSEventsWatcher.Event]) {
-        let locksPrefix = paths.locksDir
+        let now = clock()
         for event in batch {
             if event.requiresRescan {
                 loadedDirty = true
@@ -123,10 +129,13 @@ public actor CodexSessionSource {
                 loadedDirty = true
                 forceEnumerate = true
             } else if let id = CodexPaths.threadID(fromRollout: event.path) {
-                if trackers[id] != nil {
+                if loaded[id] != nil {
                     dirtyThreads.insert(id)
-                } else {
-                    loadedDirty = true   // a new thread's rollout appeared
+                } else if now.timeIntervalSince(unknownThreads[id] ?? .distantPast) > 15 {
+                    // A new thread's log, maybe from a Codex process we haven't seen yet.
+                    unknownThreads[id] = now
+                    loadedDirty = true
+                    forceEnumerate = true
                 }
             }
         }
@@ -174,9 +183,13 @@ public actor CodexSessionSource {
         }
 
         let ids = Array(loaded.keys)
-        if ids.contains(where: { index[$0] == nil }) || now.timeIntervalSince(indexRefreshedAt) > 300 {
+        // Codex names a thread shortly after creating it, so look again soon while a title is missing.
+        let maxAge: TimeInterval = ids.contains { index[$0]?.title == nil } ? 15 : 120
+        if !indexedIDs.isSuperset(of: ids) || now.timeIntervalSince(indexRefreshedAt) > maxAge {
             index = CodexThreadIndex.load(ids: ids, paths: paths, fs: fs)
+            indexedIDs = Set(ids)
             indexRefreshedAt = now
+            unknownThreads = unknownThreads.filter { now.timeIntervalSince($0.value) < 60 }
         }
 
         var sessions: [AgentSession] = []
@@ -188,8 +201,8 @@ public actor CodexSessionSource {
             updateTracker(id: id, path: path)
             guard let tracker = trackers[id] else { continue }
             let state = tracker.state
-            if let rl = state.rateLimits, let at = state.rateLimitsAt, rl.limitID == nil || rl.limitID == "codex",
-               at > (newestRate?.1 ?? .distantPast) {
+            if let rl = state.rateLimits, let at = state.rateLimitsAt,
+               rl.hasWindows == (newestRate?.0.hasWindows ?? false) ? at > (newestRate?.1 ?? .distantPast) : rl.hasWindows || newestRate == nil {
                 newestRate = (rl, at)
             }
 

@@ -71,11 +71,17 @@ public enum JSONSniff {
                 case UInt8(ascii: "t"): out.append(0x09)
                 case UInt8(ascii: "r"): out.append(0x0D)
                 case UInt8(ascii: "u"):
-                    if i + 5 < bytes.count,
-                       let v = UInt32(String(decoding: bytes[(i + 2)...(i + 5)], as: UTF8.self), radix: 16),
-                       let scalar = Unicode.Scalar(v) {
-                        out.append(contentsOf: Array(String(Character(scalar)).utf8))
+                    if let v = hex4(bytes, at: i + 2) {
                         i += 6
+                        var scalar = Unicode.Scalar(v)
+                        // Characters outside the BMP are written as two escapes.
+                        if (0xD800...0xDBFF).contains(v), i + 1 < bytes.count, bytes[i] == UInt8(ascii: "\\"),
+                           bytes[i + 1] == UInt8(ascii: "u"), let low = hex4(bytes, at: i + 2),
+                           (0xDC00...0xDFFF).contains(low) {
+                            scalar = Unicode.Scalar(0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00))
+                            i += 6
+                        }
+                        out.append(contentsOf: Array(String(Character(scalar ?? "\u{FFFD}")).utf8))
                         continue
                     }
                     out.append(e)
@@ -88,5 +94,10 @@ public enum JSONSniff {
             i += 1
         }
         return nil   // unterminated (truncated prefix)
+    }
+
+    private static func hex4(_ bytes: [UInt8], at start: Int) -> UInt32? {
+        guard start + 4 <= bytes.count else { return nil }
+        return UInt32(String(decoding: bytes[start..<(start + 4)], as: UTF8.self), radix: 16)
     }
 }

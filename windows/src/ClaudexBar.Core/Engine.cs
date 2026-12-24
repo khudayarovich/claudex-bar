@@ -252,7 +252,12 @@ public sealed class CodexSessionSource : IDisposable
     private Dictionary<string, (int Owner, string? Lock)> _loaded = [];
     private Dictionary<string, CodexThreadInfo> _index = [];
     private DateTimeOffset _indexAt = DateTimeOffset.MinValue;
-    private readonly Dictionary<string, string?> _rolloutPaths = [];
+    /// <summary>Ids already looked up, so one that isn't in Codex's database isn't searched on every refresh.</summary>
+    private HashSet<string> _indexed = [];
+    /// <summary>When a log of a thread that isn't loaded last made us look for its owner.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _unknownThreads = [];
+    /// <summary>Logs found by searching, or null with the time of a search that found nothing.</summary>
+    private readonly Dictionary<string, (string? Path, DateTimeOffset At)> _rolloutPaths = [];
     private readonly HashSet<string> _dirty = [];
     private bool _loadedDirty = true;
     private bool _inferred;
@@ -302,7 +307,16 @@ public sealed class CodexSessionSource : IDisposable
         if (CodexPaths.ThreadIdFromRollout(path) is not { } id) return;
         lock (_gate)
         {
-            if (_trackers.ContainsKey(id)) _dirty.Add(id); else _loadedDirty = true;
+            if (_trackers.ContainsKey(id)) _dirty.Add(id);
+            else
+            {
+                // A new thread's log. Threads that stay unloaded keep writing, so don't rescan for each line.
+                var now = _clock();
+                if (_unknownThreads.TryGetValue(id, out var at) && now - at < TimeSpan.FromSeconds(15)) return;
+                _unknownThreads[id] = now;
+                _rolloutPaths.Remove(id);
+                _loadedDirty = true;
+            }
         }
         _debounce.Poke();
     }
@@ -312,6 +326,7 @@ public sealed class CodexSessionSource : IDisposable
         lock (_gate)
         {
             _loadedDirty = true;
+            foreach (var (id, _) in _rolloutPaths.Where(e => e.Value.Path is null).ToList()) _rolloutPaths.Remove(id);
             foreach (var k in _trackers.Keys) _dirty.Add(k);
         }
         Refresh();
@@ -342,10 +357,14 @@ public sealed class CodexSessionSource : IDisposable
                 DetectLoaded(now);
             }
             var ids = _loaded.Keys.ToList();
-            if (ids.Any(id => !_index.ContainsKey(id)) || now - _indexAt > TimeSpan.FromMinutes(5))
+            // Codex names a thread shortly after creating it, so look again soon while a title is missing.
+            var maxAge = TimeSpan.FromSeconds(ids.Any(id => _index.GetValueOrDefault(id)?.Title is null) ? 15 : 120);
+            if (!_indexed.IsSupersetOf(ids) || now - _indexAt > maxAge)
             {
                 _index = CodexThreadIndex.Load(ids, _paths);
+                _indexed = [.. ids];
                 _indexAt = now;
+                foreach (var (id, _) in _unknownThreads.Where(e => now - e.Value > TimeSpan.FromMinutes(1)).ToList()) _unknownThreads.Remove(id);
             }
             var sessions = new List<AgentSession>();
             (CodexRateLimits Limits, DateTimeOffset At)? newestRate = null;
@@ -353,12 +372,13 @@ public sealed class CodexSessionSource : IDisposable
             {
                 _index.TryGetValue(id, out var info);
                 if (info is { Archived: true } or { IsSubagent: true }) continue;
-                var path = RolloutPath(id, info);
+                var path = RolloutPath(id, info, now);
                 if (path is null) continue;
                 UpdateTracker(id, path);
                 if (!_trackers.TryGetValue(id, out var tracker)) continue;
                 var st = tracker.State;
-                if (st is { RateLimits: { } rl, RateLimitsAt: { } at } && rl.LimitId is null or "codex" && at > (newestRate?.At ?? DateTimeOffset.MinValue))
+                if (st is { RateLimits: { } rl, RateLimitsAt: { } at }
+                    && (newestRate is not { } best || (rl.HasWindows, at).CompareTo((best.Limits.HasWindows, best.At)) > 0))
                     newestRate = (rl, at);
                 var lockBirth = lockPath is null ? null : FileReading.Stat(lockPath)?.Created;
                 var context = new CodexThreadContext(owner > 0 ? owner : null, owner > 0 ? _inspector.StartTime(owner) : null, lockBirth,
@@ -416,17 +436,19 @@ public sealed class CodexSessionSource : IDisposable
             {
                 // No Restart Manager: a lock plus a recently written rollout counts as loaded.
                 _index.TryGetValue(id, out var info);
-                if (RolloutPath(id, info) is { } rp && FileReading.Stat(rp) is { } st && now - st.Modified < TimeSpan.FromMinutes(10))
+                if (RolloutPath(id, info, now) is { } rp && FileReading.Stat(rp) is { } st && now - st.Modified < TimeSpan.FromMinutes(10))
                     loaded[id] = (0, lockPath);
             }
         }
         _loaded = loaded;
     }
 
-    private string? RolloutPath(string id, CodexThreadInfo? info)
+    private string? RolloutPath(string id, CodexThreadInfo? info, DateTimeOffset now)
     {
         if (info?.RolloutPath is { } p && File.Exists(p)) return p;
-        if (_rolloutPaths.TryGetValue(id, out var cached) && (cached is null || File.Exists(cached))) return cached;
+        // A new thread's log can appear after its lock, so a search that found nothing is repeated.
+        if (_rolloutPaths.TryGetValue(id, out var cached)
+            && (cached.Path is null ? now - cached.At < TimeSpan.FromSeconds(15) : File.Exists(cached.Path))) return cached.Path;
         string? found = null;
         IEnumerable<string> Sorted(string dir) => FileReading.List(dir).Where(n => int.TryParse(n, out _)).OrderDescending();
         int days = 0;
@@ -439,7 +461,7 @@ public sealed class CodexSessionSource : IDisposable
             found = FileReading.List(dir).Where(n => n.EndsWith($"-{id}.jsonl", StringComparison.Ordinal))
                 .Select(n => Path.Combine(dir, n)).FirstOrDefault();
         }
-        _rolloutPaths[id] = found;
+        _rolloutPaths[id] = (found, now);
         return found;
     }
 
@@ -491,7 +513,18 @@ public sealed class CodexSessionSource : IDisposable
 public sealed class ClaudeUsageProvider : IDisposable
 {
     public event Action<ProviderUsage>? Changed;
-    public bool UseApi { get; set; } = true;
+    /// <summary>Turning it off drops the API's numbers; turning it on fetches at the next refresh.</summary>
+    public bool UseApi
+    {
+        get => _useApi;
+        set
+        {
+            if (value == _useApi) return;
+            _useApi = value;
+            _useApiChanged = true;
+        }
+    }
+    private volatile bool _useApi = true, _useApiChanged;
     public bool Active { get; set; } = true;
     private readonly ClaudePaths _paths;
     private readonly IHttp _http;
@@ -500,7 +533,9 @@ public sealed class ClaudeUsageProvider : IDisposable
     private ClaudeUsageReading? _api, _cache;
     private FileStat? _cacheStat, _accountStat, _credStat;
     private ClaudeCredential? _credential;
-    private string? _organization, _plan, _problem, _cachePath;
+    private string? _organization, _problem, _cachePath;
+    /// <summary>From the login Claude Code uses, and from its account file (used until a login is read).</summary>
+    private string? _credentialPlan, _accountPlan;
     private readonly BackoffPolicy _backoff = new();
     private DateTimeOffset _nextAttempt = DateTimeOffset.MinValue, _lastAttempt = DateTimeOffset.MinValue;
     private int? _parkedFingerprint;
@@ -529,21 +564,40 @@ public sealed class ClaudeUsageProvider : IDisposable
         {
             ReadCache();
             var now = _clock();
-            var interval = force ? TimeSpan.FromSeconds(60) : Active ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(600);
+            if (_useApiChanged)
+            {
+                _useApiChanged = false;
+                _api = null;
+                _problem = null;
+                _lastAttempt = DateTimeOffset.MinValue;
+            }
+            var interval = force ? TimeSpan.FromSeconds(60) : PollInterval;
             if (UseApi && now >= _nextAttempt && now - _lastAttempt >= interval) await FetchApiAsync(now).ConfigureAwait(false);
             Emit();
         }
         finally { _gate.Release(); }
     }
 
+    private TimeSpan PollInterval => Active ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(600);
+
     private void ReadCache()
     {
         if (FileReading.Stat(_paths.AccountFile) is { } ast && ast != _accountStat)
         {
             _accountStat = ast;
-            var acct = FileReading.ReadAll(_paths.AccountFile, 16 << 20) is { } bytes ? Json.Parse(bytes).Get("oauthAccount") : null;
-            _organization = acct.Str("organizationUuid");
-            _plan ??= ClaudeUsageParser.PlanLabel(acct.Str("organizationType"), acct.Str("organizationRateLimitTier"));
+            if (FileReading.ReadAll(_paths.AccountFile, 16 << 20) is { } bytes && Json.Parse(bytes) is { } root)
+            {
+                var acct = root.Get("oauthAccount");
+                var current = acct.Str("organizationUuid");
+                if (current != _organization)
+                {
+                    // Another account: its numbers are in different samples of the cache.
+                    if (_organization is not null) (_api, _credentialPlan) = (null, null);
+                    _organization = current;
+                    _cacheStat = null;
+                }
+                _accountPlan = ClaudeUsageParser.PlanLabel(acct.Str("organizationType"), acct.Str("organizationRateLimitTier"));
+            }
         }
         var path = _paths.FindPlanUsageHistory();
         var st = path is null ? null : FileReading.Stat(path);
@@ -572,7 +626,7 @@ public sealed class ClaudeUsageProvider : IDisposable
         }
         if (_parkedFingerprint == _credential.Token.Fingerprint) return;
         if (!_credential.IsUsable(now)) { _problem = "Claude Code login expired — using the Claude app's numbers"; return; }
-        if (ClaudeUsageParser.PlanLabel(_credential.SubscriptionType, _credential.RateLimitTier) is { } p) _plan = p;
+        if (ClaudeUsageParser.PlanLabel(_credential.SubscriptionType, _credential.RateLimitTier) is { } p) _credentialPlan = p;
         var headers = _credential.Token.WithValue(token => new Dictionary<string, string>
         {
             ["Authorization"] = $"Bearer {token}",
@@ -581,6 +635,7 @@ public sealed class ClaudeUsageProvider : IDisposable
             ["Accept"] = "application/json",
         });
         var result = await _http.GetAsync(new Uri("https://api.anthropic.com/api/oauth/usage"), headers, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        if (!UseApi) return;   // switched off while the request was running
         double jitter = Random.Shared.NextDouble();
         switch (result?.Status)
         {
@@ -611,17 +666,18 @@ public sealed class ClaudeUsageProvider : IDisposable
     private void Emit()
     {
         var now = _clock();
-        var windows = ClaudeUsageParser.Merge(UseApi ? _api : null, _cache, now);
+        var windows = ClaudeUsageParser.Merge(_api, _cache, now);
         var newest = new[] { _api?.ObservedAt, _cache?.ObservedAt }.Where(d => d is not null).Max();
         UsageStatus status;
         if (windows.Count == 0) status = new UsageStatus(UsageStatusKind.Unavailable, Reason: _problem ?? "No usage data yet");
         else if (newest is { } n)
         {
-            var staleAfter = n == _api?.ObservedAt ? TimeSpan.FromMinutes(6) : TimeSpan.FromMinutes(45);
+            // Two missed polls, whatever the current polling pace is.
+            var staleAfter = n == _api?.ObservedAt ? 2 * PollInterval : TimeSpan.FromMinutes(45);
             status = now - n > staleAfter ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
         }
         else status = UsageStatus.Ok;
-        var usage = new ProviderUsage(Provider.Claude, _plan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest);
+        var usage = new ProviderUsage(Provider.Claude, _credentialPlan ?? _accountPlan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest);
         if (usage.SameAs(_last)) return;
         _last = usage;
         Changed?.Invoke(usage);
@@ -633,7 +689,18 @@ public sealed class ClaudeUsageProvider : IDisposable
 public sealed class CodexUsageProvider : IDisposable
 {
     public event Action<ProviderUsage>? Changed;
-    public bool UseApi { get; set; } = true;
+    /// <summary>Turning it off drops the API's numbers; turning it on fetches at the next refresh.</summary>
+    public bool UseApi
+    {
+        get => _useApi;
+        set
+        {
+            if (value == _useApi) return;
+            _useApi = value;
+            _useApiChanged = true;
+        }
+    }
+    private volatile bool _useApi = true, _useApiChanged;
     public bool Active { get; set; } = true;
     private readonly CodexPaths _paths;
     private readonly IHttp _http;
@@ -643,6 +710,7 @@ public sealed class CodexUsageProvider : IDisposable
     private readonly BackoffPolicy _backoff = new();
     private DateTimeOffset _nextAttempt = DateTimeOffset.MinValue, _lastAttempt = DateTimeOffset.MinValue;
     private DateTimeOffset? _rejectedAuthStamp;
+    private static readonly string UserAgent = $"ClaudexBar/{typeof(CodexUsageProvider).Assembly.GetName().Version?.ToString(3)}";
     private string? _problem;
     private ProviderUsage? _last;
     private Timer? _timer;
@@ -664,7 +732,8 @@ public sealed class CodexUsageProvider : IDisposable
     {
         lock (_observations)
         {
-            if (_observations.TryGetValue(o.Source, out var cur) && cur.ObservedAt >= o.ObservedAt) return;
+            var cur = _observations.GetValueOrDefault(o.Source);
+            if (cur?.ObservedAt >= o.ObservedAt || !o.Limits.Replaces(cur?.Limits)) return;
             _observations[o.Source] = o;
         }
         Emit();
@@ -678,7 +747,14 @@ public sealed class CodexUsageProvider : IDisposable
         try
         {
             var now = _clock();
-            var interval = force ? TimeSpan.FromSeconds(60) : Active ? TimeSpan.FromSeconds(300) : TimeSpan.FromSeconds(900);
+            if (_useApiChanged)
+            {
+                _useApiChanged = false;
+                lock (_observations) _observations.Remove(UsageSource.CodexWham);
+                _problem = null;
+                _lastAttempt = DateTimeOffset.MinValue;
+            }
+            var interval = force ? TimeSpan.FromSeconds(60) : Active ? TimeSpan.FromSeconds(300) : TimeSpan.FromSeconds(600);
             if (UseApi && now >= _nextAttempt && now - _lastAttempt >= interval) await FetchAsync(now).ConfigureAwait(false);
             Emit();
         }
@@ -700,10 +776,11 @@ public sealed class CodexUsageProvider : IDisposable
         {
             ["Authorization"] = $"Bearer {t}",
             ["Accept"] = "application/json",
-            ["User-Agent"] = "ClaudexBar/0.1",
+            ["User-Agent"] = UserAgent,
         });
         if (auth.AccountId is { } acct) headers["ChatGPT-Account-Id"] = acct;
         var result = await _http.GetAsync(new Uri("https://chatgpt.com/backend-api/wham/usage"), headers, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        if (!UseApi) return;   // switched off while the request was running
         double jitter = Random.Shared.NextDouble();
         switch (result?.Status)
         {
@@ -737,16 +814,18 @@ public sealed class CodexUsageProvider : IDisposable
         var now = _clock();
         List<CodexRateLimitObservation> all;
         lock (_observations) all = _observations.Values.ToList();
-        var (windows, plan, reached, newest) = CodexUsageParser.Merge(all, now);
+        var (windows, notes, plan, reached, newest) = CodexUsageParser.Merge(all, now);
         UsageStatus status;
-        if (windows.Count == 0) status = new UsageStatus(UsageStatusKind.Unavailable, Reason: _problem ?? "No usage data yet");
+        if (windows.Count == 0 && notes.Count == 0)
+            status = new UsageStatus(UsageStatusKind.Unavailable, Reason: _problem
+                ?? (all.Any(o => o.Source == UsageSource.CodexWham) ? "No limits for this account" : "No usage data yet"));
         else if (newest is { } n)
         {
             bool fresh = all.Any(o => o.Source != UsageSource.CodexRollout && o.ObservedAt == n);
             status = now - n > (fresh ? TimeSpan.FromMinutes(15) : TimeSpan.FromMinutes(30)) ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
         }
         else status = UsageStatus.Ok;
-        var usage = new ProviderUsage(Provider.Codex, plan, windows, reached, status, newest);
+        var usage = new ProviderUsage(Provider.Codex, plan, windows, reached, status, newest) { Notes = notes };
         lock (_observations)
         {
             if (usage.SameAs(_last)) return;
@@ -773,6 +852,7 @@ public sealed class ClaudexEngine : IStatusFeed
     private readonly Dictionary<Provider, ProviderSessions> _latest = [];
     private readonly StateSmoother _smoother = new();
     private IReadOnlyList<AgentSession>? _published;
+    private int _publishedProviders;
     private UsageSnapshot _usage = UsageSnapshot.Empty;
     private Timer? _recheck;
 
@@ -793,6 +873,7 @@ public sealed class ClaudexEngine : IStatusFeed
 
     public void SetUsageApis(bool claude, bool codex)
     {
+        if (_claudeUsage.UseApi == claude && _codexUsage.UseApi == codex) return;
         _claudeUsage.UseApi = claude;
         _codexUsage.UseApi = codex;
         RefreshNow();
@@ -842,10 +923,11 @@ public sealed class ClaudexEngine : IStatusFeed
             var now = DateTimeOffset.UtcNow;
             var raw = ProviderInfo.All.SelectMany(p => _latest.TryGetValue(p, out var b) ? b.Sessions : []).ToList();
             var (sessions, recheckAt) = _smoother.Apply(raw, now);
-            if (_published is null || !_published.SequenceEqual(sessions))
+            if (_published is null || _publishedProviders != _latest.Count || !_published.SequenceEqual(sessions))
             {
                 _published = sessions;
-                snapshot = new SessionSnapshot(now, sessions);
+                _publishedProviders = _latest.Count;
+                snapshot = new SessionSnapshot(now, sessions) { Reporting = [.. _latest.Keys] };
             }
             _recheck?.Dispose();
             _recheck = recheckAt is { } at

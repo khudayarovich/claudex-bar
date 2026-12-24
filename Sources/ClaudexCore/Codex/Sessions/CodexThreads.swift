@@ -152,11 +152,14 @@ public struct CodexRateLimitObservation: Sendable, Equatable {
     public var limits: CodexRateLimits
     public var observedAt: Date
     public var source: UsageSource
+    /// Limits for single models or features (only the API and app-server list them).
+    public var additional: [CodexRateLimits]
 
-    public init(limits: CodexRateLimits, observedAt: Date, source: UsageSource) {
+    public init(limits: CodexRateLimits, observedAt: Date, source: UsageSource, additional: [CodexRateLimits] = []) {
         self.limits = limits
         self.observedAt = observedAt
         self.source = source
+        self.additional = additional
     }
 }
 
@@ -174,6 +177,8 @@ public enum CodexRolloutScanner {
             }
         ) else { return nil }
         var state = CodexThreadState()
+        // The first line says where the thread runs; the backward scan rarely gets that far.
+        if let meta = sessionMeta(path: path, fs: fs) { state.apply(.sessionMeta(meta, at: nil)) }
         let oldestFirst = box.records.reversed()
         if result.exhausted, !box.records.contains(where: \.isTaskStarted) {
             // A turn longer than the budget: it is (or was) running from before the window.
@@ -182,6 +187,22 @@ public enum CodexRolloutScanner {
         }
         for r in oldestFirst { state.apply(r) }
         return (state, result)
+    }
+
+    /// `session_meta` from the first line. It can carry very long instructions, so when the
+    /// line doesn't fit the fields are picked out of its prefix.
+    static func sessionMeta(path: String, fs: FileSystemReading, prefix: Int = 64 << 10) -> CodexSessionMeta? {
+        guard let head = fs.read(path, offset: 0, length: prefix), !head.isEmpty else { return nil }
+        if let end = head.firstIndex(of: 0x0A) {
+            guard case let .sessionMeta(m, _) = CodexRecordDecoder.decode(.complete(Data(head[head.startIndex..<end]))) else {
+                return nil
+            }
+            return m
+        }
+        guard JSONSniff.codexKinds(head.prefix(4096)).type == "session_meta" else { return nil }
+        func field(_ key: String) -> String? { JSONSniff.string(key, in: head) }
+        return CodexSessionMeta(id: field("id"), cwd: field("cwd"), originator: field("originator"),
+                                source: field("source"), cliVersion: field("cli_version"))
     }
 
     /// The newest rollout files (by directory date, then mtime), newest first.
@@ -207,19 +228,20 @@ public enum CodexRolloutScanner {
 
     /// Last `token_count.rate_limits` for the `codex` limit in the newest rollout.
     public static func latestRateLimits(paths: CodexPaths, fs: FileSystemReading) -> CodexRateLimitObservation? {
+        var withoutWindows: CodexRateLimitObservation?
         for path in newestRollouts(paths: paths, fs: fs) {
             var found: CodexRateLimitObservation?
             _ = BackwardScanner.scan(fs, path: path, budget: 2 << 20, maxLineBytes: CodexRecordDecoder.maxLineBytes) { line in
-                if case let .tokenCount(limits?, at) = CodexRecordDecoder.decode(line),
-                   limits.limitID == nil || limits.limitID == "codex" {
-                    found = CodexRateLimitObservation(limits: limits, observedAt: at ?? .distantPast, source: .codexRollout)
-                    return true
+                if case let .tokenCount(limits?, at) = CodexRecordDecoder.decode(line), limits.isMain, limits.hasValues {
+                    let reading = CodexRateLimitObservation(limits: limits, observedAt: at ?? .distantPast, source: .codexRollout)
+                    if limits.hasWindows { found = reading } else { withoutWindows = withoutWindows ?? reading }
+                    return limits.hasWindows
                 }
                 return false
             }
             if let found { return found }
         }
-        return nil
+        return withoutWindows
     }
 }
 

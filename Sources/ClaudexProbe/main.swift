@@ -107,10 +107,11 @@ enum UsageCommand {
     static func describe(_ u: ProviderUsage) -> String {
         var out = "\(u.provider.displayName) plan=\(u.plan ?? "-") status=\(u.status) limitReached=\(u.limitReached)"
         for w in u.windows {
-            let pct = w.usedPercent.map { String(format: "%.0f%%", $0) } ?? "—"
-            let reset = w.resetsAt.map { "resets in \(Durations.short($0.timeIntervalSinceNow))" } ?? "reset time unknown"
-            out += "\n    \(w.label.padding(toLength: 16, withPad: " ", startingAt: 0)) \(pct.padding(toLength: 5, withPad: " ", startingAt: 0)) \(reset)  [\(w.source.displayName), \(Durations.short(-w.fetchedAt.timeIntervalSinceNow)) old\(w.isReset ? ", reset" : "")]"
+            let pct = Formatters.usage(w, u.provider)
+            let reset = Formatters.reset(w, u.provider, now: Date()) ?? "reset time unknown"
+            out += "\n    \(w.label.padding(toLength: max(16, w.label.count), withPad: " ", startingAt: 0)) \(pct.padding(toLength: 9, withPad: " ", startingAt: 0)) \(reset)  [\(w.source.displayName), \(Durations.short(-w.fetchedAt.timeIntervalSinceNow)) old\(w.isReset ? ", reset" : "")]" + (w.detail.map { " \($0)" } ?? "")
         }
+        for n in u.notes { out += "\n    \(n.label): \(n.value)" }
         return out
     }
 

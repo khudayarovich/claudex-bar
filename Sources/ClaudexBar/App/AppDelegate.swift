@@ -44,14 +44,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let feed = self?.feed else { return }
             Task { await feed.panelDidExpand() }
         }
-        coordinator.peekSound = { [weak self] event in
-            guard let self, self.prefs.sound, event.kind == .attention else { return }
-            NSSound(named: "Glass")?.play()
-        }
         self.coordinator = coordinator
         vm.onPeek = { [weak self] events in
-            guard let self else { return }
-            self.coordinator?.enqueue(events.filter(self.prefs.allows))
+            guard let self, let coordinator = self.coordinator else { return }
+            coordinator.enqueue(events.filter(self.prefs.allows))
+            // Once per alert, whether or not the island pops out for it.
+            if self.prefs.sound, !coordinator.isHiddenForFullScreen, events.contains(where: { $0.kind == .attention }) {
+                NSSound(named: "Glass")?.play()
+            }
         }
 
         if options.demo {

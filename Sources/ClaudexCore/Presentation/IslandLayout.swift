@@ -21,7 +21,7 @@ public struct IslandMetrics: Sendable, Equatable {
 
     public var expandedShoulder: CGFloat = 14
     public var expandedBottom: CGFloat = 24
-    public var expandedWidth: CGFloat = 560
+    public var expandedWidth: CGFloat = 620
     public var expandedMargin: CGFloat = 30
 
     // Expanded content rhythm (points).

@@ -56,14 +56,13 @@ internal sealed class App : Application
             OpenSettings: OpenSettings,
             Refresh: () => _feed?.RefreshNow(),
             Quit: () => desktop.Shutdown());
-        _island = new IslandWindow(_vm, _settings, actions, Options.ReduceMotion)
+        _island = new IslandWindow(_vm, _settings, actions, Options.ReduceMotion);
+        _vm.Peek += events => Dispatcher.UIThread.Post(() =>
         {
-            PeekSound = e =>
-            {
-                if (_settings.Sound && e.Kind == PeekKind.Attention) Win32.Beep();
-            },
-        };
-        _vm.Peek += events => Dispatcher.UIThread.Post(() => _island.Enqueue(events.Where(Allowed)));
+            _island.Enqueue(events.Where(Allowed));
+            // Once per alert, whether or not the island pops out for it.
+            if (_settings.Sound && !_island.IsHiddenForFullScreen && events.Any(e => e.Kind == PeekKind.Attention)) Win32.Beep();
+        });
         _vm.Changed += () => Dispatcher.UIThread.Post(UpdateTray);
 
         _feed = Options.Demo ? new DemoFeed(Options.DemoScenario) : new ClaudexEngine(_settings.ClaudeUsageApi, _settings.CodexUsageApi);
@@ -144,9 +143,11 @@ internal sealed class App : Application
         var x = _vm.Codex.Lamps;
         LampMode Union(LampMode a, LampMode b) => (LampMode)Math.Max((int)a, (int)b);
         var lamps = new LampTriple(Union(c.Red, x.Red), Union(c.Yellow, x.Yellow), Union(c.Green, x.Green));
-        if (lamps == _trayLamps) return;
-        _trayLamps = lamps;
-        _tray.Icon = TrayIconRenderer.Render(lamps);
+        if (lamps != _trayLamps)
+        {
+            _trayLamps = lamps;
+            _tray.Icon = TrayIconRenderer.Render(lamps);
+        }
         var parts = new List<string>();
         foreach (var s in new[] { _vm.Claude, _vm.Codex })
         {
@@ -157,7 +158,8 @@ internal sealed class App : Application
             if (n.WaitingFresh + n.WaitingParked > 0) bits.Add($"{n.WaitingFresh + n.WaitingParked} waiting");
             parts.Add($"{s.Provider.DisplayName()}: {(bits.Count == 0 ? "idle" : string.Join(", ", bits))}");
         }
-        _tray.ToolTipText = "ClaudexBar — " + string.Join(" · ", parts);
+        var tip = "ClaudexBar — " + string.Join(" · ", parts);   // the counts can change while the lamps don't
+        if (_tray.ToolTipText != tip) _tray.ToolTipText = tip;
     }
 }
 

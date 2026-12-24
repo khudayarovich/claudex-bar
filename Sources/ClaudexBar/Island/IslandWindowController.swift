@@ -12,7 +12,6 @@ final class IslandWindowController {
     }
     /// Called when the island expands (engine refreshes stale data).
     var onExpand: (() -> Void)?
-    var peekSound: (PeekEvent) -> Void = { _ in }
 
     private var container: IslandContainerView!
     private var peekQueue = PeekQueue()
@@ -23,7 +22,7 @@ final class IslandWindowController {
     private var transitionID = 0
     private var outsideMonitor: Any?
     private var localMonitor: Any?
-    private var isHiddenForFullScreen = false
+    private(set) var isHiddenForFullScreen = false
 
     init(geometry: NotchGeometry, metrics: IslandMetrics, vm: IslandViewModel, actions: IslandActions) {
         model = IslandModel(geometry: geometry, metrics: metrics)
@@ -74,6 +73,10 @@ final class IslandWindowController {
         guard geometry != model.geometry || metrics != model.metrics else { return }
         model.geometry = geometry
         model.metrics = metrics
+        // Whatever was moving or about to open belongs to the old screen layout.
+        transitionID &+= 1
+        hoverTask?.cancel()
+        peekTask?.cancel()
         peekQueue.clear()
         removeOutsideMonitor()
         var t = Transaction()
@@ -110,6 +113,7 @@ final class IslandWindowController {
     }
 
     func present(_ mode: IslandMode, pinned: Bool = false) {
+        let isOpening = mode == .expanded && model.mode != .expanded
         let target = layout(for: mode)
         transitionID &+= 1
         let id = transitionID
@@ -134,7 +138,7 @@ final class IslandWindowController {
             peekQueue.clear()
             peekTask?.cancel()
             model.peek = nil
-            onExpand?()
+            if isOpening { onExpand?() }   // not again for every resize while open
         }
         if pinned { installOutsideMonitor() } else { removeOutsideMonitor() }
     }
@@ -242,7 +246,6 @@ final class IslandWindowController {
         case .none:
             break
         case let .show(event):
-            let isNew = model.peek?.id != event.id
             if model.mode == .peek {
                 withAnimation(.snappy(duration: 0.25)) { model.peek = event }
                 present(.peek)
@@ -250,7 +253,6 @@ final class IslandWindowController {
                 model.peek = event
                 present(.peek)
             }
-            if isNew { peekSound(event) }
             schedulePeekTimer()
         case .hide:
             model.peek = nil

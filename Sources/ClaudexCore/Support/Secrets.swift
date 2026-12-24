@@ -62,36 +62,27 @@ public enum TextSanitizer {
         return text
     }
 
+    /// Compiled once: this runs for every tool call shown.
+    private static let secrets: [(regex: NSRegularExpression, template: String)] = [
+        (#"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"#, "Bearer ‹redacted›"),
+        (#"sk-ant-[A-Za-z0-9_-]{8,}"#, "‹redacted›"),
+        (#"sk-[A-Za-z0-9_-]{16,}"#, "‹redacted›"),
+        (#"gh[pousr]_[A-Za-z0-9]{20,}"#, "‹redacted›"),
+        (#"github_pat_[A-Za-z0-9_]{20,}"#, "‹redacted›"),
+        (#"xox[abpr]-[A-Za-z0-9-]{10,}"#, "‹redacted›"),
+        (#"AKIA[0-9A-Z]{16}"#, "‹redacted›"),
+        (#"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#, "‹redacted›"),
+        // Key/value pairs: keep the key, redact the value.
+        (#"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)[A-Za-z0-9_]*\s*[=:]\s*)[^\s‹]+"#, "$1‹redacted›"),
+        (#"(?i)(--(?:password|token|api-key)(?:=|\s+))[^\s‹]+"#, "$1‹redacted›"),
+    ].map { pattern, template in (try! NSRegularExpression(pattern: pattern), template) }
+
     /// Replaces things that look like credentials with `‹redacted›`.
     public static func redact(_ input: String) -> String {
         guard input.count >= 8 else { return input }
-        var text = input
-        // Whole-match replacements.
-        let whole: [(String, String)] = [
-            (#"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"#, "Bearer ‹redacted›"),
-            (#"sk-ant-[A-Za-z0-9_-]{8,}"#, "‹redacted›"),
-            (#"sk-[A-Za-z0-9_-]{16,}"#, "‹redacted›"),
-            (#"gh[pousr]_[A-Za-z0-9]{20,}"#, "‹redacted›"),
-            (#"github_pat_[A-Za-z0-9_]{20,}"#, "‹redacted›"),
-            (#"xox[abpr]-[A-Za-z0-9-]{10,}"#, "‹redacted›"),
-            (#"AKIA[0-9A-Z]{16}"#, "‹redacted›"),
-            (#"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#, "‹redacted›"),
-        ]
-        for (pattern, replacement) in whole {
-            if let regex = try? Regex<Substring>(pattern) {
-                text = text.replacing(regex, with: replacement)
-            }
+        return secrets.reduce(input) { text, secret in
+            secret.regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                                  withTemplate: secret.template)
         }
-        // Key/value pairs: keep the key, redact the value.
-        let keyed = [
-            #"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)[A-Za-z0-9_]*\s*[=:]\s*)[^\s‹]+"#,
-            #"(?i)(--(?:password|token|api-key)(?:=|\s+))[^\s‹]+"#,
-        ]
-        for pattern in keyed {
-            if let regex = try? Regex<(Substring, Substring)>(pattern) {
-                text = text.replacing(regex) { match in String(match.output.1) + "‹redacted›" }
-            }
-        }
-        return text
     }
 }

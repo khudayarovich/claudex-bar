@@ -389,7 +389,7 @@ public class UsageTests
         var merged = CodexUsageParser.Merge([weekly], _now);
         Assert.Equal(["Weekly"], merged.Windows.Select(w => w.Label));
         Assert.Equal(62, merged.Windows[0].UsedPercent);
-        Assert.Equal("Pro Lite", merged.Plan);
+        Assert.Equal("Pro 100", merged.Plan);
         var reached = CodexUsageParser.ParseWham(Fx.Data("codex/usage/wham-5h-weekly-reached.json"), _now)!;
         Assert.Equal(_now.AddSeconds(1200), reached.Limits.Windows[0].ResetsAt);
         Assert.True(CodexUsageParser.Merge([reached], _now).LimitReached);

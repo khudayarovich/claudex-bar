@@ -68,7 +68,7 @@ struct NotchGeometryTests {
         let l = IslandLayoutEngine.layout(mode: .expanded, geometry: g, metrics: .regular, content: content)
         #expect(l.canvas.midX == g.notch.midX)
         #expect(l.canvas.maxY == g.screenFrame.maxY)
-        #expect(l.bodySize.width == 560)
+        #expect(l.bodySize.width == 620)
         #expect(l.hoverRect.maxY == g.screenFrame.maxY)
     }
 }

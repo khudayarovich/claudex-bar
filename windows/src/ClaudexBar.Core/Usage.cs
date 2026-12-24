@@ -295,13 +295,19 @@ public sealed record CodexAuth(string? Mode, SecretToken? AccessToken, string? A
     }
 }
 
+/// <summary><c>Newest</c> is the time of the newest reading that carried usage values.</summary>
+public sealed record CodexMergedUsage(IReadOnlyList<UsageWindow> Windows, IReadOnlyList<UsageNote> Notes, string? Plan, bool LimitReached,
+    DateTimeOffset? Newest);
+
 public static class CodexUsageParser
 {
+    /// <summary>Row id of the monthly spend limit.</summary>
+    public const string SpendId = "codex.spend";
+
+    /// <summary>`GET /backend-api/wham/usage`. A null `rate_limit` is a valid answer: the account has no such limit.</summary>
     public static CodexRateLimitObservation? ParseWham(byte[] data, DateTimeOffset observedAt)
     {
-        var root = Json.Parse(data);
-        var rl = root.Get("rate_limit");
-        if (rl is not JsonObject) return null;
+        if (Json.Parse(data) is not JsonObject root || !(root.ContainsKey("rate_limit") || root.ContainsKey("plan_type"))) return null;
         RateWindowObservation? Window(JsonNode? w)
         {
             if (w is not JsonObject) return null;
@@ -310,52 +316,153 @@ public static class CodexUsageParser
                          ?? (w.Num("reset_after_seconds") is { } after ? observedAt.AddSeconds(after) : null);
             return new RateWindowObservation(seconds / 60, w.Num("used_percent"), resets);
         }
-        var windows = new[] { Window(rl.Get("primary_window")), Window(rl.Get("secondary_window")) }.OfType<RateWindowObservation>().ToList();
+        List<RateWindowObservation> Windows(JsonNode? rl) =>
+            new[] { Window(rl.Get("primary_window")), Window(rl.Get("secondary_window")) }.OfType<RateWindowObservation>().ToList();
+
+        var rl = root.Get("rate_limit");
         var reached = root.Str("rate_limit_reached_type") ?? root.Get("rate_limit_reached_type").Str("type");
         if (reached is null && rl.Bool("limit_reached") == true) reached = "limit_reached";
-        return new CodexRateLimitObservation(new CodexRateLimits("codex", root.Str("plan_type"), windows, reached), observedAt,
-            UsageSource.CodexWham);
+        var spend = root.Get("spend_control");
+        var limits = new CodexRateLimits("codex", root.Str("plan_type"), Windows(rl), reached)
+        {
+            Credits = CodexRecordDecoder.Credits(root.Get("credits")),
+            Spend = CodexRecordDecoder.Spend(spend.Get("individual_limit"), spend.Bool("reached")),
+        };
+        var additional = new List<CodexRateLimits>();
+        foreach (var row in root.Arr("additional_rate_limits") ?? [])
+        {
+            if ((row.Str("metered_feature") ?? row.Str("limit_name")) is not { } id) continue;
+            var extra = new CodexRateLimits(id, null, Windows(row.Get("rate_limit")), null) { LimitName = row.Str("limit_name") };
+            if (extra.HasWindows) additional.Add(extra);
+        }
+        return new CodexRateLimitObservation(limits, observedAt, UsageSource.CodexWham) { Additional = additional };
     }
 
+    /// <summary>Plan names as Codex's own status screen writes them.</summary>
     public static string? PlanLabel(string? raw) => raw?.ToLowerInvariant() switch
     {
-        null or "" => null,
-        "prolite" or "pro_lite" => "Pro Lite",
-        "pro" => "Pro",
-        "plus" => "Plus",
-        "team" => "Team",
-        "business" => "Business",
-        "enterprise" => "Enterprise",
-        "edu" => "Edu",
+        null or "" or "unknown" => null,
         "free" => "Free",
-        _ => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(raw),
+        "go" => "Go",
+        "plus" => "Plus",
+        "pro" => "Pro 200",
+        "prolite" or "pro_lite" => "Pro 100",
+        "promax" or "pro_max" => "Pro 500",
+        "team" or "self_serve_business_usage_based" => "Business",
+        "self_serve_business_prolite" => "Business Premium",
+        "business" or "enterprise" or "ent26" or "enterprise_cbp_usage_based" => "Enterprise",
+        "enterprise_cbp_automation" => "Enterprise (Automation)",
+        "edu" or "education" => "Edu",
+        "edu_plus" => "Edu Plus",
+        "edu_pro" => "Edu Pro",
+        var other => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(other.Replace('_', ' ')),
     };
 
-    public static (List<UsageWindow> Windows, string? Plan, bool LimitReached, DateTimeOffset? Newest) Merge(
-        IEnumerable<CodexRateLimitObservation> observations, DateTimeOffset now)
+    /// <summary>Merges observations by window length. A fresh API reading decides which windows exist, and newer
+    /// log readings update their values. Without one the newest value per length wins, and lengths not seen for
+    /// 8 days are dropped (the plan changed).</summary>
+    public static CodexMergedUsage Merge(IEnumerable<CodexRateLimitObservation> observations, DateTimeOffset now)
     {
-        var codex = observations.Where(o => o.Limits.LimitId is null or "codex").OrderByDescending(o => o.ObservedAt).ToList();
-        if (codex.Count == 0) return ([], null, false, null);
-        var newest = codex[0];
-        var authoritative = codex.FirstOrDefault(o => o.Source != UsageSource.CodexRollout);
-        var pool = authoritative is not null && now - authoritative.ObservedAt < TimeSpan.FromHours(1) ? [authoritative] : codex;
-        var byDuration = new Dictionary<int, (RateWindowObservation W, CodexRateLimitObservation Obs)>();
-        foreach (var obs in pool)
-            foreach (var w in obs.Limits.Windows.Where(w => w.UsedPercent is not null && w.Minutes is not null))
-            {
-                int key = (int)Math.Round(w.Minutes!.Value);
-                byDuration.TryAdd(key, (w, obs));
-            }
-        var windows = new List<UsageWindow>();
-        foreach (var (minutes, (w, obs)) in byDuration)
-        {
-            if (now - obs.ObservedAt > TimeSpan.FromDays(8)) continue;
-            windows.Add(new UsageWindow($"codex.{minutes}", WindowLabeler.Kind(minutes), WindowLabeler.Label(minutes), w.UsedPercent,
-                w.ResetsAt, TimeSpan.FromMinutes(minutes), obs.Source, obs.ObservedAt).Resolved(now));
-        }
-        windows.Sort((a, b) => (a.WindowDuration ?? TimeSpan.Zero).CompareTo(b.WindowDuration ?? TimeSpan.Zero));
+        var codex = observations.Where(o => o.Limits.IsMain).OrderByDescending(o => o.ObservedAt).ToList();
         var plan = PlanLabel(codex.Select(o => o.Limits.PlanType).FirstOrDefault(p => p is not null));
-        bool reached = now - newest.ObservedAt < TimeSpan.FromHours(1) && newest.Limits.ReachedType is not null;
-        return (windows, plan, reached || windows.Any(w => (w.UsedPercent ?? 0) >= 100), newest.ObservedAt);
+        var api = codex.FirstOrDefault(o => o.Source != UsageSource.CodexRollout && now - o.ObservedAt < TimeSpan.FromHours(1));
+        var valued = codex.Where(o => o.Limits.HasValues || o.Additional.Count > 0).ToList();
+
+        // Newest first, so the first value seen for a length is the one to show.
+        static int Key(RateWindowObservation w) => w.Minutes is { } m ? (int)WindowLabeler.Canonical(m) : 0;
+        var byLength = new SortedDictionary<int, (RateWindowObservation W, CodexRateLimitObservation From)>();
+        foreach (var o in valued)
+            foreach (var w in o.Limits.Windows.Where(w => w.UsedPercent is not null))
+                byLength.TryAdd(Key(w), (w, o));
+        if (api is not null)
+        {
+            var complete = new SortedDictionary<int, (RateWindowObservation W, CodexRateLimitObservation From)>();
+            foreach (var w in api.Limits.Windows.Where(w => w.UsedPercent is not null))
+            {
+                // A log line can repeat numbers from a window that has since ended.
+                var newer = byLength[Key(w)];
+                bool outdated = newer.W.ResetsAt is { } n && w.ResetsAt is { } r && n < r.AddMinutes(-2);
+                complete.TryAdd(Key(w), outdated ? (w, api) : newer);
+            }
+            byLength = complete;
+        }
+        var windows = byLength.Where(e => now - e.Value.From.ObservedAt <= TimeSpan.FromDays(8))
+            .Select(e => Row(e.Value.W, e.Key, e.Value.From).Resolved(now)).ToList();
+
+        var notes = new List<UsageNote>();
+        var account = api is null ? codex : codex.Where(o => o.ObservedAt >= api.ObservedAt).ToList();
+        if (account.Select(o => o.Limits.Credits).FirstOrDefault(c => c is not null) is { } credits && CreditText(credits) is { } text)
+            notes.Add(new UsageNote("codex.credits", "Credits", text));
+        bool spendReached = false;
+        if (account.FirstOrDefault(o => o.Limits.Spend is not null) is { Limits.Spend: { } spend } from)
+        {
+            var (window, note) = SpendRow(spend, from);
+            if (window?.Resolved(now) is { } row)
+            {
+                windows.Add(row);
+                spendReached = spend.Reached == true && !row.IsReset;
+            }
+            if (note is not null) notes.Add(note);
+        }
+        foreach (var extra in api?.Additional ?? [])
+        {
+            var name = extra.LimitName ?? extra.LimitId ?? "Other";
+            foreach (var w in extra.Windows.Where(w => w.UsedPercent is not null))
+            {
+                var row = Row(w, Key(w), api!);
+                windows.Add((row with
+                {
+                    Id = $"codex.{extra.LimitId ?? name}.{Key(w)}", Kind = WindowKind.Other(name), Label = $"{name} {row.Label}", IsExtra = true,
+                }).Resolved(now));
+            }
+        }
+        bool reached = spendReached || IsReached(codex.FirstOrDefault(), now)
+            || windows.Any(w => !w.IsExtra && (w.UsedPercent ?? 0) >= 100);
+        return new CodexMergedUsage(windows, notes, plan, reached, valued.FirstOrDefault()?.ObservedAt);
     }
+
+    /// <summary>Codex's own "limit reached" flag, until the window that ran out resets.</summary>
+    private static bool IsReached(CodexRateLimitObservation? o, DateTimeOffset now)
+    {
+        if (o?.Limits.ReachedType is null || now - o.ObservedAt >= TimeSpan.FromHours(1)) return false;
+        var full = o.Limits.Windows.Where(w => (w.UsedPercent ?? 0) >= 99.5).ToList();
+        return full.Count == 0 || full.Any(w => w.ResetsAt is not { } r || r > now);
+    }
+
+    private static UsageWindow Row(RateWindowObservation w, int minutes, CodexRateLimitObservation from) => new(
+        minutes == 0 ? "codex.usage" : $"codex.{minutes}", minutes == 0 ? WindowKind.Other("Usage") : WindowLabeler.Kind(minutes),
+        minutes == 0 ? "Usage" : WindowLabeler.Label(minutes), w.UsedPercent, w.ResetsAt,
+        minutes == 0 ? null : TimeSpan.FromMinutes(minutes), from.Source, from.ObservedAt);
+
+    private static string? CreditText(CodexCredits c)
+    {
+        if (c.Unlimited) return "Unlimited";
+        if (!c.HasCredits) return null;
+        return Number(c.Balance) is { } balance and > 0
+            ? Math.Round(balance, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture) + " credits"
+            : "Available";
+    }
+
+    private static (UsageWindow? Window, UsageNote? Note) SpendRow(CodexSpendLimit s, CodexRateLimitObservation from)
+    {
+        var label = s.InDollars ? "Monthly spend" : "Monthly credit limit";
+        var suffix = s.InDollars ? "" : " credits";
+        if (Amount(s.Used, s.InDollars) is not { } used) return (null, null);
+        if (s.Limit == "unlimited") return (null, new UsageNote(SpendId, label, $"{used}{suffix} used · No limit"));
+        if (Amount(s.Limit, s.InDollars) is not { } limit) return (null, null);
+        // Codex rounds down: "0 % left" while the limit isn't reached means a little is left.
+        bool sliver = s.RemainingPercent <= 0 && s.Reached == false;
+        return (new UsageWindow(SpendId, WindowKind.Other(label), label, sliver ? 99.5 : Math.Clamp(100 - s.RemainingPercent, 0, 100),
+            s.ResetsAt, null, from.Source, from.ObservedAt) { Detail = $"{used} of {limit}{suffix} used", HasSliverLeft = sliver }, null);
+    }
+
+    private static string? Amount(string raw, bool dollars)
+    {
+        if (Number(raw) is not { } v || v < 0) return null;
+        if (!dollars) return v.ToString("N0", CultureInfo.InvariantCulture);
+        return v is > 0 and < 0.01m ? "<$0.01" : "$" + v.ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    private static decimal? Number(string? raw) =>
+        decimal.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
 }

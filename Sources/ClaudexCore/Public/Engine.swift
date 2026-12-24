@@ -55,7 +55,8 @@ public actor ClaudexEngine: StatusFeed {
         claudeOptions.useAPI = configuration.claudeUsageAPI
         claudeUsage = ClaudeUsageProvider(
             paths: configuration.claudePaths, fs: fs, http: http,
-            credentials: ClaudeCredentialReader(claudeHome: configuration.claudePaths.home, fs: fs),
+            credentials: ClaudeCredentialReader(service: configuration.claudePaths.keychainService,
+                                                claudeHome: configuration.claudePaths.home, fs: fs),
             options: claudeOptions)
         var codexOptions = CodexUsageProvider.Options()
         codexOptions.useAPI = configuration.codexUsageAPI

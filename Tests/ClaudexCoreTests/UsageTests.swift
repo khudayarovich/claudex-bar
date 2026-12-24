@@ -123,7 +123,7 @@ struct CodexUsageTests {
         #expect(obs.limits.windows[0].resetsAt == TimeParsing.epoch(1_790_431_976))
         let merged = CodexUsageParser.merge([obs], now: now)
         #expect(merged.windows.map(\.label) == ["Weekly"])
-        #expect(merged.plan == "Pro Lite")
+        #expect(merged.plan == "Pro 100")
         #expect(!merged.limitReached)
     }
 
@@ -132,7 +132,8 @@ struct CodexUsageTests {
         #expect(obs.limits.reachedType == "primary")
         #expect(obs.limits.windows[0].resetsAt == now.addingTimeInterval(1200))
         let merged = CodexUsageParser.merge([obs], now: now)
-        #expect(merged.windows.map(\.label) == ["5h", "Weekly"])
+        #expect(merged.windows.map(\.label) == ["5h", "Weekly", "GPT-5.3-Codex-Spark Weekly"])
+        #expect(merged.windows.map(\.isExtra) == [false, false, true])
         #expect(merged.limitReached)
     }
 
@@ -193,7 +194,7 @@ struct CodexUsageTests {
         #expect(WindowLabeler.label(minutes: 300) == "5h")
         #expect(WindowLabeler.label(minutes: 10_080) == "Weekly")
         #expect(WindowLabeler.label(minutes: 1440) == "Daily")
-        #expect(WindowLabeler.label(minutes: 43_200) == "30d")
+        #expect(WindowLabeler.label(minutes: 43_200) == "Monthly")
         #expect(WindowLabeler.label(minutes: 120) == "2h")
     }
 }
@@ -231,7 +232,7 @@ struct UsageProviderTests {
         var usage = await it.next()
         if usage?.windows.isEmpty == true { usage = await it.next() }
         #expect(usage?.windows.first?.usedPercent == 62)
-        #expect(usage?.plan == "Pro Lite")
+        #expect(usage?.plan == "Pro 100")
         let (url, headers) = try #require(http.requests.first)
         #expect(url.absoluteString == "https://chatgpt.com/backend-api/wham/usage")
         #expect(headers["ChatGPT-Account-Id"] == "acct-FAKE")

@@ -14,6 +14,8 @@ final class IslandViewModel {
         var level: UsageLevel
         var resetText: String?
         var resetHelp: String?
+        /// A plain "label … value" line without a bar (Codex credits).
+        var isNote = false
     }
 
     struct ProviderSummary: Equatable {
@@ -54,7 +56,7 @@ final class IslandViewModel {
 
     var policy = LampPolicy()
     var maxVisibleRows = 6
-    var maxUsageRows = 3
+    var maxUsageRows = 5
     /// Receives peek events detected in snapshot changes.
     var onPeek: (([PeekEvent]) -> Void)?
 
@@ -74,9 +76,12 @@ final class IslandViewModel {
 
     func apply(sessions snapshot: SessionSnapshot, now: Date = Date()) {
         sessions = snapshot
-        sessionsByID = Dictionary(uniqueKeysWithValues: snapshot.sessions.map { ($0.id, $0) })
+        sessionsByID = Dictionary(snapshot.sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         recompute(now: now)
-        let events = detector.diff(sessions: snapshot.sessions, now: now)
+        var reporting = Set<Provider>()
+        if snapshot.health[.claudeSessions] != nil { reporting.insert(.claude) }
+        if snapshot.health[.codexSessions] != nil { reporting.insert(.codex) }
+        let events = detector.diff(sessions: snapshot.sessions, reporting: reporting, now: now)
         if !events.isEmpty { onPeek?(events) }
     }
 
@@ -100,7 +105,7 @@ final class IslandViewModel {
             SessionRowModel(
                 id: s.id, provider: s.provider,
                 lamps: .single(s.state, fresh: s.freshness(now: now, window: policy.freshWindow) != .parked),
-                title: s.project.map { p in p == s.title ? p : s.title } ?? s.title,
+                title: s.title,
                 activity: s.activity, since: s.stateSince, badge: s.origin.badge,
                 appBundleID: s.appBundleID, pid: s.pid,
                 isAttention: s.state.lamp == .red
@@ -119,14 +124,9 @@ final class IslandViewModel {
         let u = usage[p]
         s.plan = u.plan
         let constrained = u.mostConstrained
-        s.ring = constrained?.fraction
+        s.ring = constrained?.displayFraction(p)
         s.ringLevel = UsageLevel(percent: constrained?.usedPercent)
-        s.usage = u.windows.prefix(maxUsageRows).map { w in
-            UsageRowModel(id: w.id, label: w.label, percentText: Formatters.percent(w.usedPercent),
-                          fraction: w.fraction, level: UsageLevel(percent: w.usedPercent),
-                          resetText: Formatters.shortReset(w, now: now),
-                          resetHelp: Formatters.reset(w, now: now).map { "\($0) · from \(w.source.displayName)" })
-        }
+        s.usage = Array(Self.usageRows(u, provider: p, now: now).prefix(maxUsageRows))
         switch u.status {
         case .loading: s.usageNote = "Loading usage…"
         case .ok: s.usageNote = nil
@@ -139,9 +139,28 @@ final class IslandViewModel {
         let waiting = lamps.waitingFresh + lamps.waitingParked
         if waiting > 0 { parts.append("\(waiting) waiting for you") }
         if parts.isEmpty { parts.append("no sessions") }
-        if let c = constrained, let v = c.usedPercent { parts.append("\(c.label) usage \(Int(v)) percent") }
+        if let c = constrained, c.usedPercent != nil {
+            parts.append("\(c.label) usage \(Formatters.usage(c, p))" + (p.showsRemainingUsage ? "" : " used"))
+        }
         s.accessibility = "\(p.displayName): " + parts.joined(separator: ", ")
         return s
+    }
+
+    /// The plan's windows, then notes, then limits for single models: Codex's own order.
+    private static func usageRows(_ u: ProviderUsage, provider p: Provider, now: Date) -> [UsageRowModel] {
+        func row(_ w: UsageWindow) -> UsageRowModel {
+            let help = [w.label, w.detail, Formatters.reset(w, p, now: now), "from \(w.source.displayName)"]
+            return UsageRowModel(id: w.id, label: w.label, percentText: Formatters.usage(w, p),
+                                 fraction: w.displayFraction(p), level: UsageLevel(percent: w.usedPercent),
+                                 resetText: Formatters.shortReset(w, p, now: now),
+                                 resetHelp: help.compactMap { $0 }.joined(separator: " · "))
+        }
+        let isSpend = { (w: UsageWindow) in w.id == CodexUsageParser.spendID }
+        return u.windows.filter { !$0.isExtra && !isSpend($0) }.map(row)
+            + u.notes.map { UsageRowModel(id: $0.id, label: $0.label, percentText: $0.value, level: .normal,
+                                          resetHelp: "\($0.label) · \($0.value)", isNote: true) }
+            + u.windows.filter(isSpend).map(row)
+            + u.windows.filter(\.isExtra).map(row)
     }
 
     private func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<IslandViewModel, T>, _ value: T) {

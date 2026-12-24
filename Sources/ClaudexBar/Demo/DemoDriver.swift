@@ -3,7 +3,7 @@ import Foundation
 
 /// Scripted sessions and usage for demos, screenshots and visual verification.
 nonisolated enum DemoScenarios {
-    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "many"]
+    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "extras", "many"]
 
     static func session(_ id: String, _ p: Provider, _ state: SessionState, _ title: String, _ activity: String,
                         ago: TimeInterval, now: Date, origin: SessionOrigin = .desktop) -> AgentSession {
@@ -21,16 +21,38 @@ nonisolated enum DemoScenarios {
                     source: source, fetchedAt: now)
     }
 
-    static func usage(claude5h: Double = 24, claudeWeek: Double = 41, codexWeek: Double = 63, now: Date) -> UsageSnapshot {
+    static func usage(claude5h: Double = 24, claudeWeek: Double = 41, codex5h: Double = 18, codexWeek: Double = 63,
+                      now: Date) -> UsageSnapshot {
         UsageSnapshot(
             claude: ProviderUsage(provider: .claude, plan: "Max 20×", windows: [
                 window(.claude, 300, claude5h, resetIn: 2 * 3600 + 13 * 60, now: now),
                 window(.claude, 10_080, claudeWeek, resetIn: 3 * 86_400 + 4 * 3600, now: now),
             ], limitReached: claude5h >= 100, status: .ok, lastSuccessAt: now),
-            codex: ProviderUsage(provider: .codex, plan: "Pro Lite", windows: [
+            codex: ProviderUsage(provider: .codex, plan: "Pro 100", windows: [
+                window(.codex, 300, codex5h, resetIn: 3 * 3600 + 25 * 60, now: now),
                 window(.codex, 10_080, codexWeek, resetIn: 86_400 + 16 * 3600, now: now),
-            ], limitReached: codexWeek >= 100, status: .ok, lastSuccessAt: now),
+            ], limitReached: max(codex5h, codexWeek) >= 100, status: .ok, lastSuccessAt: now),
             generatedAt: now)
+    }
+
+    /// Every kind of usage row: scoped Claude windows, Codex credits, a spend limit and a model's own limit.
+    private static func extras(now: Date) -> UsageSnapshot {
+        var u = usage(now: now)
+        for (label, percent) in [("Weekly · Opus", 58.0), ("Monthly", 12)] {
+            u.claude.windows.append(UsageWindow(id: "claude.\(label)", kind: .weeklyScoped(label), label: label, usedPercent: percent,
+                                                resetsAt: now.addingTimeInterval(4 * 86_400), windowDuration: nil,
+                                                source: .demo, fetchedAt: now))
+        }
+        u.codex.notes = [UsageNote(id: "codex.credits", label: "Credits", value: "120 credits")]
+        var spend = UsageWindow(id: CodexUsageParser.spendID, kind: .other("Monthly"), label: "Monthly credit limit", usedPercent: 25,
+                                resetsAt: now.addingTimeInterval(9 * 86_400), windowDuration: nil, source: .demo, fetchedAt: now)
+        spend.detail = "1,250 of 5,000 credits used"
+        var model = window(.codex, 10_080, 4, resetIn: 6 * 86_400, now: now)
+        model.id = "codex.spark"
+        model.label = "GPT-5.3-Codex-Spark Weekly"
+        model.isExtra = true
+        u.codex.windows += [spend, model]
+        return u
     }
 
     static func sessions(_ name: String, now: Date) -> [AgentSession] {
@@ -83,7 +105,8 @@ nonisolated enum DemoScenarios {
 
     static func usage(for name: String, now: Date) -> UsageSnapshot {
         switch name {
-        case "limits": return usage(claude5h: 100, claudeWeek: 86, codexWeek: 97, now: now)
+        case "limits": return usage(claude5h: 100, claudeWeek: 86, codex5h: 100, codexWeek: 97, now: now)
+        case "extras": return extras(now: now)
         case "all-lit": return usage(claude5h: 64, claudeWeek: 81, codexWeek: 44, now: now)
         default: return usage(now: now)
         }

@@ -138,8 +138,9 @@ struct UsageBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.track)
-                if let fraction {
+                // A bar that drains is empty at the limit; the red track still says so.
+                Capsule().fill(level == .critical ? Theme.usage(level).opacity(0.35) : Theme.track)
+                if let fraction, fraction > 0 || level != .critical {
                     Capsule()
                         .fill(Theme.usage(level))
                         .frame(width: max(3, geo.size.width * fraction))
@@ -155,6 +156,24 @@ struct UsageCardView: View {
     let summary: IslandViewModel.ProviderSummary
     let rows: Int
     let metrics: IslandMetrics
+
+    private static let maxLabelWidth: CGFloat = 80
+
+    private static func width(_ label: String) -> CGFloat {
+        ceil((label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium)]).width) + 1
+    }
+
+    /// Wide enough for the longest ordinary label ("Weekly · Opus"). Longer ones, such as model
+    /// names, take the room they need on their own row and leave the reset time to the tooltip.
+    private var labelWidth: CGFloat {
+        summary.usage.filter { !$0.isNote }.map { Self.width($0.label) }
+            .filter { $0 <= Self.maxLabelWidth }.max().map { max(40, $0) } ?? 40
+    }
+
+    private var countsRemaining: Bool { summary.provider.showsRemainingUsage }
+
+    /// Fits "≈↻ 23h 59m", "↻ 12:44 on 28 Dec" or "↻ 12:44 PM on 28 Dec".
+    private var resetWidth: CGFloat { countsRemaining ? (ClockStyle.system.uses24Hour ? 98 : 114) : 58 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -182,22 +201,33 @@ struct UsageCardView: View {
                     .lineLimit(1)
                     .frame(height: metrics.usageRowHeight, alignment: .leading)
             }
+            let labelWidth = labelWidth
             ForEach(summary.usage.prefix(rows)) { row in
+                let isWide = row.isNote || Self.width(row.label) > Self.maxLabelWidth
                 HStack(spacing: 7) {
                     Text(row.label)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Theme.secondaryText)
-                        .frame(width: 46, alignment: .leading)
-                    UsageBar(fraction: row.fraction, level: row.level)
+                        .truncationMode(.middle)
+                        .frame(minWidth: isWide ? 0 : labelWidth, maxWidth: isWide ? nil : labelWidth, alignment: .leading)
+                        .layoutPriority(isWide ? 1 : 0)
+                    if row.isNote {
+                        Spacer(minLength: 0)
+                    } else {
+                        UsageBar(fraction: row.fraction, level: row.level).frame(minWidth: 28)
+                    }
                     Text(row.percentText)
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Theme.primaryText)
                         .contentTransition(.numericText())
-                        .frame(width: 34, alignment: .trailing)
-                    Text(row.resetText ?? "")
-                        .font(.system(size: 9.5).monospacedDigit())
-                        .foregroundStyle(Theme.tertiaryText)
-                        .frame(width: 58, alignment: .leading)
+                        .fixedSize()
+                        .frame(minWidth: countsRemaining ? 51 : 34, alignment: .trailing)
+                    if !isWide {
+                        Text(row.resetText ?? "")
+                            .font(.system(size: 9.5).monospacedDigit())
+                            .foregroundStyle(Theme.tertiaryText)
+                            .frame(width: resetWidth, alignment: .leading)
+                    }
                 }
                 .help(row.resetHelp ?? "")
                 .lineLimit(1)

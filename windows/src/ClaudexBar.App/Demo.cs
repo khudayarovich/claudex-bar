@@ -14,12 +14,43 @@ internal static class DemoScenarios
         new($"{p}.{(int)minutes}", WindowLabeler.Kind(minutes), WindowLabeler.Label(minutes), pct, resetIn is { } r ? now + r : null,
             TimeSpan.FromMinutes(minutes), UsageSource.Demo, now);
 
-    public static UsageSnapshot Usage(DateTimeOffset now, double claude5h = 24, double claudeWeek = 41, double codexWeek = 63) => new(
+    public static UsageSnapshot Usage(string? scenario, DateTimeOffset now) => scenario switch
+    {
+        "limits" => Usage(now, claude5h: 100, claudeWeek: 86, codex5h: 100, codexWeek: 97),
+        "all-lit" => Usage(now, claude5h: 64, claudeWeek: 81, codexWeek: 44),
+        "extras" => Extras(now),
+        _ => Usage(now),
+    };
+
+    /// <summary>Every kind of usage row: scoped Claude windows, Codex credits, a spend limit and a model's own limit.</summary>
+    private static UsageSnapshot Extras(DateTimeOffset now)
+    {
+        var u = Usage(now);
+        UsageWindow Extra(string id, string label, double pct, int days) =>
+            new(id, WindowKind.Other(label), label, pct, now.AddDays(days), null, UsageSource.Demo, now);
+        return u with
+        {
+            Claude = u.Claude with { Windows = [.. u.Claude.Windows, Extra("claude.opus", "Weekly · Opus", 58, 4), Extra("claude.monthly", "Monthly", 12, 4)] },
+            Codex = u.Codex with
+            {
+                Windows =
+                [
+                    .. u.Codex.Windows,
+                    Extra(CodexUsageParser.SpendId, "Monthly credit limit", 25, 9) with { Detail = "1,250 of 5,000 credits used" },
+                    Extra("codex.spark", "GPT-5.3-Codex-Spark Weekly", 4, 6) with { IsExtra = true },
+                ],
+                Notes = [new UsageNote("codex.credits", "Credits", "120 credits")],
+            },
+        };
+    }
+
+    public static UsageSnapshot Usage(DateTimeOffset now, double claude5h = 24, double claudeWeek = 41, double codex5h = 18, double codexWeek = 63) => new(
         new ProviderUsage(Provider.Claude, "Max 20×",
             [W(Provider.Claude, 300, claude5h, TimeSpan.FromMinutes(133), now), W(Provider.Claude, 10_080, claudeWeek, TimeSpan.FromHours(76), now)],
             claude5h >= 100, UsageStatus.Ok, now),
-        new ProviderUsage(Provider.Codex, "Pro Lite", [W(Provider.Codex, 10_080, codexWeek, TimeSpan.FromHours(40), now)],
-            codexWeek >= 100, UsageStatus.Ok, now),
+        new ProviderUsage(Provider.Codex, "Pro 100",
+            [W(Provider.Codex, 300, codex5h, TimeSpan.FromMinutes(205), now), W(Provider.Codex, 10_080, codexWeek, TimeSpan.FromHours(40), now)],
+            Math.Max(codex5h, codexWeek) >= 100, UsageStatus.Ok, now),
         now);
 
     public static List<AgentSession> Sessions(string name, DateTimeOffset now) => name switch
@@ -43,6 +74,7 @@ internal static class DemoScenarios
             Session("f", Provider.Codex, SessionState.Attention(AttentionReason.Error("stream disconnected")), "infra",
                 "Error: stream disconnected", 15, now),
         ],
+        "limits" => [Session("a", Provider.Claude, SessionState.Attention(AttentionReason.UsageLimit), "claudex-bar", "Usage limit reached", 75, now)],
         "attention" =>
         [
             Session("a", Provider.Claude, SessionState.Attention(AttentionReason.Approval("Edit", "Program.cs")), "claudex-bar",
@@ -68,7 +100,7 @@ internal sealed class DemoFeed(string? scenario) : IStatusFeed
         {
             var now = DateTimeOffset.UtcNow;
             SessionsChanged?.Invoke(new SessionSnapshot(now, DemoScenarios.Sessions(name, now)));
-            UsageChanged?.Invoke(DemoScenarios.Usage(now, codexWeek: name == "all-lit" ? 44 : 63));
+            UsageChanged?.Invoke(DemoScenarios.Usage(name, now));
             return;
         }
         Task.Run(() => Timeline(token), token);

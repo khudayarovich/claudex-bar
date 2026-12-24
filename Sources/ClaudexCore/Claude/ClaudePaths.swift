@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct ClaudePaths: Sendable, Equatable {
@@ -7,6 +8,8 @@ public struct ClaudePaths: Sendable, Equatable {
     public var desktopSupport: String
     /// `~/.claude.json` (account metadata; used to pick the org's usage samples).
     public var accountFile: String
+    /// Keychain item holding Claude Code's login.
+    public var keychainService = "Claude Code-credentials"
 
     public init(home: String, desktopSupport: String, accountFile: String) {
         self.home = home
@@ -14,12 +17,20 @@ public struct ClaudePaths: Sendable, Equatable {
         self.accountFile = accountFile
     }
 
-    public static func standard(homeDirectory: String = NSHomeDirectory(), configDirOverride: String? = nil) -> ClaudePaths {
-        ClaudePaths(
-            home: configDirOverride ?? Paths.join(homeDirectory, ".claude"),
+    public static func standard(homeDirectory: String = NSHomeDirectory(),
+                                environment: [String: String] = ProcessInfo.processInfo.environment) -> ClaudePaths {
+        let custom = Paths.folder(environment["CLAUDE_CONFIG_DIR"], home: homeDirectory)
+        var paths = ClaudePaths(
+            home: custom ?? Paths.join(homeDirectory, ".claude"),
             desktopSupport: Paths.join(homeDirectory, "Library/Application Support/Claude"),
-            accountFile: Paths.join(homeDirectory, ".claude.json")
+            accountFile: Paths.join(custom ?? homeDirectory, ".claude.json")
         )
+        if let custom {
+            // Claude Code keeps a separate login per custom folder, named after the folder's hash.
+            let digest = SHA256.hash(data: Data(custom.precomposedStringWithCanonicalMapping.utf8))
+            paths.keychainService += "-" + digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        }
+        return paths
     }
 
     public var sessionsDir: String { Paths.join(home, "sessions") }

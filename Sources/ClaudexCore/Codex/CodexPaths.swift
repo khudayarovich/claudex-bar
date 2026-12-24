@@ -6,8 +6,9 @@ public struct CodexPaths: Sendable, Equatable {
 
     public init(home: String) { self.home = home }
 
-    public static func standard(homeDirectory: String = NSHomeDirectory(), override: String? = nil) -> CodexPaths {
-        CodexPaths(home: override ?? Paths.join(homeDirectory, ".codex"))
+    public static func standard(homeDirectory: String = NSHomeDirectory(),
+                                environment: [String: String] = ProcessInfo.processInfo.environment) -> CodexPaths {
+        CodexPaths(home: Paths.folder(environment["CODEX_HOME"], home: homeDirectory) ?? Paths.join(homeDirectory, ".codex"))
     }
 
     public var sessionsDir: String { Paths.join(home, "sessions") }

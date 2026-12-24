@@ -24,6 +24,8 @@ enum SnapshotRenderer {
                                  detail: "Codex", sessionID: nil, createdAt: now)
         let peekUsage = PeekEvent(key: "u", kind: .usage, provider: .claude, lamp: .yellow, title: "Claude 5h at 80%",
                                   detail: "usage is high · resets in 1h 12m", sessionID: nil, createdAt: now)
+        let peekCodexUsage = PeekEvent(key: "x", kind: .usage, provider: .codex, lamp: .yellow, title: "Codex 5h: 20% left",
+                                       detail: "usage is high · resets 14:05", sessionID: nil, createdAt: now)
         let cases: [Case] = [
             Case(name: "collapsed-idle", scenario: "idle", mode: .collapsed),
             Case(name: "collapsed-single-green", scenario: "single-green", mode: .collapsed),
@@ -35,10 +37,12 @@ enum SnapshotRenderer {
             Case(name: "peek-approval", scenario: "attention", mode: .peek, peek: peekApproval),
             Case(name: "peek-done", scenario: "mixed", mode: .peek, peek: peekDone),
             Case(name: "peek-usage", scenario: "mixed", mode: .peek, peek: peekUsage),
+            Case(name: "peek-usage-codex", scenario: "mixed", mode: .peek, peek: peekCodexUsage),
             Case(name: "expanded-mixed", scenario: "mixed", mode: .expanded),
             Case(name: "expanded-all-lit", scenario: "all-lit", mode: .expanded),
             Case(name: "expanded-many", scenario: "many", mode: .expanded),
             Case(name: "expanded-limits", scenario: "limits", mode: .expanded),
+            Case(name: "expanded-extras", scenario: "extras", mode: .expanded),
             Case(name: "expanded-idle", scenario: "idle", mode: .expanded),
         ]
         for c in cases { render(c, now: now, to: dir) }

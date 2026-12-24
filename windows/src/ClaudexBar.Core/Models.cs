@@ -7,6 +7,9 @@ public static class ProviderInfo
     public static readonly Provider[] All = [Provider.Claude, Provider.Codex];
 
     public static string DisplayName(this Provider p) => p == Provider.Claude ? "Claude" : "Codex";
+
+    /// <summary>Each side counts the way its own app does: Claude shows what's used, Codex what's left.</summary>
+    public static bool ShowsRemainingUsage(this Provider p) => p == Provider.Codex;
 }
 
 public enum OriginKind { Desktop, Terminal, Ide, Background, Sdk, Other }
@@ -95,6 +98,9 @@ public sealed record ProviderSessions(Provider Provider, IReadOnlyList<AgentSess
 public sealed record SessionSnapshot(DateTimeOffset GeneratedAt, IReadOnlyList<AgentSession> Sessions)
 {
     public static readonly SessionSnapshot Empty = new(DateTimeOffset.MinValue, []);
+
+    /// <summary>Providers whose first scan is done.</summary>
+    public IReadOnlyCollection<Provider> Reporting { get; init; } = [];
 }
 
 // MARK: - Usage
@@ -135,16 +141,30 @@ public sealed record UsageWindow(
     bool IsReset = false,
     bool ResetIsEstimate = false)
 {
+    /// <summary>Extra text for tooltips, e.g. "1,250 of 5,000 credits used".</summary>
+    public string? Detail { get; init; }
+    /// <summary>Something is left, but it rounds to 0 % ("&lt;1% left").</summary>
+    public bool HasSliverLeft { get; init; }
+    /// <summary>Applies only to one model or feature, so it never drives the ring or the pop-outs.</summary>
+    public bool IsExtra { get; init; }
+
     /// <summary>If the window has reset since the value was observed, report 0 %.</summary>
     public UsageWindow Resolved(DateTimeOffset now)
     {
         if (ResetsAt is { } r && r <= now && FetchedAt < r)
-            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetIsEstimate = false };
+            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetIsEstimate = false, Detail = null, HasSliverLeft = false };
         return this;
     }
 
     public double? Fraction => UsedPercent is { } v ? Math.Clamp(v / 100, 0, 1) : null;
+    public double? RemainingPercent => UsedPercent is { } v ? Math.Clamp(100 - v, 0, 100) : null;
+
+    /// <summary>What a ring or bar fills: the used part for Claude, the part that's left for Codex.</summary>
+    public double? DisplayFraction(Provider p) => p.ShowsRemainingUsage() ? RemainingPercent / 100 : Fraction;
 }
+
+/// <summary>A usage line without a percentage, such as Codex's credit balance.</summary>
+public sealed record UsageNote(string Id, string Label, string Value);
 
 public enum UsageStatusKind { Loading, Ok, Stale, Unavailable }
 
@@ -164,12 +184,14 @@ public sealed record ProviderUsage(
 {
     public static ProviderUsage Empty(Provider p) => new(p, null, [], false, UsageStatus.Loading, null);
 
+    public IReadOnlyList<UsageNote> Notes { get; init; } = [];
+
     public UsageWindow? MostConstrained =>
-        Windows.Where(w => w.UsedPercent.HasValue).OrderByDescending(w => w.UsedPercent!.Value).FirstOrDefault();
+        Windows.Where(w => w is { UsedPercent: not null, IsExtra: false }).OrderByDescending(w => w.UsedPercent!.Value).FirstOrDefault();
 
     public bool SameAs(ProviderUsage? o) =>
         o is not null && o.Provider == Provider && o.Plan == Plan && o.LimitReached == LimitReached &&
-        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.Windows.SequenceEqual(Windows);
+        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
 }
 
 public sealed record UsageSnapshot(ProviderUsage Claude, ProviderUsage Codex, DateTimeOffset GeneratedAt)
@@ -182,19 +204,33 @@ public sealed record UsageSnapshot(ProviderUsage Claude, ProviderUsage Codex, Da
 
 public static class WindowLabeler
 {
-    public static WindowKind Kind(double minutes) =>
-        Math.Abs(minutes - 300) < 1 ? WindowKind.Session5h
-        : Math.Abs(minutes - 10_080) < 1 ? WindowKind.Weekly
-        : WindowKind.Other(Label(minutes));
+    private static readonly (double Minutes, string Label)[] Named =
+        [(300, "5h"), (1440, "Daily"), (10_080, "Weekly"), (43_200, "Monthly"), (525_600, "Annual")];
+
+    /// <summary>Snaps a reported length to the standard window within 5 % of it (services report
+    /// 10,079 minutes for a week, or 31 days for a month).</summary>
+    public static double Canonical(double minutes)
+    {
+        foreach (var (m, _) in Named)
+            if (Math.Abs(minutes - m) <= m * 0.05) return m;
+        return Math.Round(minutes);
+    }
+
+    public static WindowKind Kind(double minutes) => Canonical(minutes) switch
+    {
+        300 => WindowKind.Session5h,
+        10_080 => WindowKind.Weekly,
+        _ => WindowKind.Other(Label(minutes)),
+    };
 
     public static string Label(double minutes)
     {
-        if (Math.Abs(minutes - 300) < 1) return "5h";
-        if (Math.Abs(minutes - 10_080) < 1) return "Weekly";
-        if (Math.Abs(minutes - 1440) < 1) return "Daily";
-        if (minutes >= 1440 && minutes % 1440 < 1) return $"{(int)(minutes / 1440)}d";
-        if (minutes >= 60) return $"{(int)Math.Round(minutes / 60)}h";
-        return $"{(int)minutes}m";
+        double canonical = Canonical(minutes);
+        foreach (var (m, label) in Named)
+            if (m == canonical) return label;
+        if (canonical >= 1440 && canonical % 1440 < 1) return $"{(int)(canonical / 1440)}d";
+        if (canonical >= 60) return $"{(int)Math.Round(canonical / 60)}h";
+        return $"{(int)canonical}m";
     }
 
     public static int Order(WindowKind k) => k.Tag switch

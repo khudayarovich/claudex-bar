@@ -40,7 +40,9 @@ Claude lives on the left of the notch, Codex on the right. Each side shows the a
 
 With several sessions, **every lamp whose state is present lights up**. Red and green together mean one session is waiting on you while another keeps working. With a single session it behaves like an ordinary traffic light.
 
-The **ring** around each logo shows the plan's most constrained usage window: green below 50 %, yellow below 80 %, orange below 100 %, red at the limit. No ring means no usage data yet.
+The **ring** around each logo shows the plan's most constrained usage window: green below 50 % used, yellow below 80 %, orange below 100 %, red at the limit. No ring means no usage data yet.
+
+Each side counts the way its own app does. **Claude** shows how much you've used, so its ring and bars fill up. **Codex** shows how much is left, so they drain: `68% left`, with the time it resets.
 
 When a limit is reached, the bar and the ring turn red and the session says why:
 
@@ -48,7 +50,7 @@ When a limit is reached, the bar and the ring turn red and the session says why:
 
 ## Using it
 
-- **Hover** over the island to open it: a usage bar for every limit window with its reset countdown, and each session with what it is doing right now — `Needs approval · Bash: rm -rf build`, `Running: npm test`, `Question: Deploy target`, `Waiting for you`. Each row shows how long the session has been in that state, and whether it runs in the desktop app or a terminal.
+- **Hover** over the island to open it: a usage bar for every limit window with its reset time, and each session with what it is doing right now — `Needs approval · Bash: rm -rf build`, `Running: npm test`, `Question: Deploy target`, `Waiting for you`. Each row shows how long the session has been in that state, and whether it runs in the desktop app or a terminal.
 - **Click** the island to keep it open; click anywhere else to close it.
 - **Click a session** to bring its app or terminal window to the front.
 - **Right-click** the island (macOS) or use the **tray icon** (Windows) to pin it open, refresh, open Settings or quit.
@@ -58,10 +60,10 @@ It also **pops out by itself** for a few seconds when something deserves a look,
 | When | What you see |
 | --- | --- |
 | A session needs approval or an answer — for 5 s | <img src="docs/mac-peek-approval.png" alt="Pop-out: Claude · api-server needs approval — Bash" width="477"> |
-| A turn longer than 20 s finishes — for 3 s | <img src="docs/mac-peek-done.png" alt="Pop-out: Done · report-agent, Codex" width="457"> |
-| Usage crosses 80 % or 100 % — for 4 s | <img src="docs/mac-peek-usage.png" alt="Pop-out: Claude 5h at 80 %, usage is high, resets in 1h 12m" width="515"> |
+| A turn longer than 20 s finishes — for 3 s | <img src="docs/mac-peek-done.png" alt="Pop-out: Done · report-agent, Codex" width="450"> |
+| Usage crosses 80 % or 100 % — for 4 s | <img src="docs/mac-peek-usage.png" alt="Pop-out: Claude 5h at 80 %, usage is high, resets in 1h 12m" width="514"><br>Codex says what's left: `Codex 5h: 20% left` |
 
-Each kind of pop-out can be turned off in Settings, and a sound can play when a session needs you.
+Each kind of pop-out can be turned off in Settings, and a sound can play when a session needs you, even with its pop-out turned off.
 
 ## Install
 
@@ -164,7 +166,7 @@ ClaudexBar reads the files Claude Code and Codex already keep up to date on your
 
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected. On Windows, `~` is your user folder, and the Claude app's data is in `%APPDATA%\Claude`, or in its package folder under `%LOCALAPPDATA%\Packages` when the app is the Microsoft Store (MSIX) version.
 
-Usage is refreshed every 3 minutes for Claude and every 5 for Codex while that agent has sessions, and every 10 and 15 minutes otherwise. `Retry-After` and back-off are honored, and **Refresh now** asks right away. Limit windows are named by their length (**5h**, **Weekly**), whatever the service calls them internally.
+Usage is refreshed every 3 minutes for Claude and every 5 for Codex while that agent has sessions, and every 10 minutes otherwise. `Retry-After` and back-off are honored, and **Refresh now** asks right away. Limit windows are named by their length (**5h**, **Weekly**, **Monthly**), whatever the service calls them internally. When your Codex account has credits, a monthly spend limit or a separate limit for one model, each gets its own row. A limit for one model never drives the ring or a pop-out.
 
 These formats are undocumented and change between versions, so every parser is lenient: an unknown value shows as "unknown" instead of breaking the island.
 

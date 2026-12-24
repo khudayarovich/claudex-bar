@@ -38,6 +38,12 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
     public var isReset: Bool
     /// `resetsAt` was estimated from sampled history rather than reported.
     public var resetIsEstimate: Bool
+    /// Extra text for tooltips, e.g. "1,250 of 5,000 credits used".
+    public var detail: String? = nil
+    /// Something is left, but it rounds to 0 % ("<1% left").
+    public var hasSliverLeft = false
+    /// Applies only to one model or feature, so it never drives the ring or the pop-outs.
+    public var isExtra = false
 
     public init(
         id: String, kind: WindowKind, label: String, usedPercent: Double?, resetsAt: Date?,
@@ -64,11 +70,38 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
         copy.isReset = true
         copy.resetsAt = nil
         copy.resetIsEstimate = false
+        copy.detail = nil
+        copy.hasSliverLeft = false
         return copy
     }
 
-    /// Fraction 0…1 for rings and bars.
+    /// Used fraction, 0…1.
     public var fraction: Double? { usedPercent.map { min(max($0 / 100, 0), 1) } }
+    /// 100 − used, 0…100.
+    public var remainingPercent: Double? { usedPercent.map { min(max(100 - $0, 0), 100) } }
+
+    /// What a ring or bar fills: the used part for Claude, the part that's left for Codex.
+    public func displayFraction(_ provider: Provider) -> Double? {
+        provider.showsRemainingUsage ? remainingPercent.map { $0 / 100 } : fraction
+    }
+}
+
+extension Provider {
+    /// Each side counts the way its own app does: Claude shows what's used, Codex what's left.
+    public var showsRemainingUsage: Bool { self == .codex }
+}
+
+/// A usage line without a percentage, such as Codex's credit balance.
+public struct UsageNote: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: String
+    public var value: String
+
+    public init(id: String, label: String, value: String) {
+        self.id = id
+        self.label = label
+        self.value = value
+    }
 }
 
 public enum UsageStatus: Sendable, Hashable {
@@ -85,6 +118,7 @@ public struct ProviderUsage: Sendable, Hashable {
     public var limitReached: Bool
     public var status: UsageStatus
     public var lastSuccessAt: Date?
+    public var notes: [UsageNote] = []
 
     public init(provider: Provider, plan: String? = nil, windows: [UsageWindow] = [], limitReached: Bool = false,
                 status: UsageStatus = .loading, lastSuccessAt: Date? = nil) {
@@ -98,7 +132,7 @@ public struct ProviderUsage: Sendable, Hashable {
 
     /// The window closest to its limit (drives the ring around the glyph).
     public var mostConstrained: UsageWindow? {
-        windows.filter { $0.usedPercent != nil }.max { ($0.usedPercent ?? 0) < ($1.usedPercent ?? 0) }
+        windows.filter { $0.usedPercent != nil && !$0.isExtra }.max { ($0.usedPercent ?? 0) < ($1.usedPercent ?? 0) }
     }
 
     public var isAtLimit: Bool { limitReached || (mostConstrained?.usedPercent ?? 0) >= 100 }
@@ -124,19 +158,30 @@ public struct UsageSnapshot: Sendable, Equatable {
 }
 
 public enum WindowLabeler {
+    private static let named: [(minutes: Double, label: String)] = [
+        (300, "5h"), (1440, "Daily"), (10_080, "Weekly"), (43_200, "Monthly"), (525_600, "Annual"),
+    ]
+
+    /// Snaps a reported length to the standard window within 5 % of it (services report
+    /// 10,079 minutes for a week, or 31 days for a month).
+    public static func canonical(minutes: Double) -> Double {
+        named.first { abs(minutes - $0.minutes) <= $0.minutes * 0.05 }?.minutes ?? minutes.rounded()
+    }
+
     public static func kind(minutes: Double) -> WindowKind {
-        if abs(minutes - 300) < 1 { return .session5h }
-        if abs(minutes - 10_080) < 1 { return .weekly }
-        return .other(label(minutes: minutes))
+        switch canonical(minutes: minutes) {
+        case 300: return .session5h
+        case 10_080: return .weekly
+        default: return .other(label(minutes: minutes))
+        }
     }
 
     public static func label(minutes: Double) -> String {
-        if abs(minutes - 300) < 1 { return "5h" }
-        if abs(minutes - 10_080) < 1 { return "Weekly" }
-        if abs(minutes - 1440) < 1 { return "Daily" }
-        if minutes >= 1440, minutes.truncatingRemainder(dividingBy: 1440) < 1 { return "\(Int(minutes / 1440))d" }
-        if minutes >= 60 { return "\(Int((minutes / 60).rounded()))h" }
-        return "\(Int(minutes))m"
+        let m = canonical(minutes: minutes)
+        if let known = named.first(where: { $0.minutes == m }) { return known.label }
+        if m >= 1440, m.truncatingRemainder(dividingBy: 1440) < 1 { return "\(Int(m / 1440))d" }
+        if m >= 60 { return "\(Int((m / 60).rounded()))h" }
+        return "\(Int(m))m"
     }
 
     /// Sort order for display: 5h, weekly, weekly-scoped, others.

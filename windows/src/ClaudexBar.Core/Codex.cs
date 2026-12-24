@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 
@@ -65,7 +66,28 @@ public sealed record CodexTurnError(string? Message, string? Info)
 
 public sealed record RateWindowObservation(double? Minutes, double? UsedPercent, DateTimeOffset? ResetsAt);
 
-public sealed record CodexRateLimits(string? LimitId, string? PlanType, List<RateWindowObservation> Windows, string? ReachedType);
+public sealed record CodexCredits(bool HasCredits, bool Unlimited, string? Balance);
+
+/// <summary>A monthly spend limit set for the account or workspace. <c>Limit</c> is decimal text or "unlimited".</summary>
+public sealed record CodexSpendLimit(bool InDollars, string Limit, string Used, double RemainingPercent, DateTimeOffset? ResetsAt, bool? Reached);
+
+public sealed record CodexRateLimits(string? LimitId, string? PlanType, List<RateWindowObservation> Windows, string? ReachedType)
+{
+    /// <summary>Name of a model- or feature-specific limit.</summary>
+    public string? LimitName { get; init; }
+    public CodexCredits? Credits { get; init; }
+    public CodexSpendLimit? Spend { get; init; }
+
+    /// <summary>The plan's own limit, as opposed to one for a single model or feature.</summary>
+    public bool IsMain => LimitId is null or "codex";
+    public bool HasWindows => Windows.Any(w => w.UsedPercent is not null);
+    /// <summary>Carries at least one value worth showing.</summary>
+    public bool HasValues => HasWindows || Credits is not null || Spend is not null;
+
+    /// <summary>Whether a newer log entry takes the place of <paramref name="earlier"/>. Other models' limits,
+    /// entries without values, and a bare credit balance must not hide the plan's known windows.</summary>
+    public bool Replaces(CodexRateLimits? earlier) => IsMain && HasValues && (HasWindows || earlier is not { HasWindows: true });
+}
 
 public sealed record CodexSessionMeta(string? Id, string? Cwd, string? Originator, string? Source, string? CliVersion);
 
@@ -166,7 +188,7 @@ public static class CodexRecordDecoder
                             p2.Num("completed_at") is { } c2 ? TimeParsing.Epoch(c2) : at, p2.Str("reason"));
                     case "token_count":
                         return new CodexRecord.TokenCount(RateLimits(p2.Get("rate_limits")), at);
-                    case "error" or "stream_error":
+                    case "error":   // "stream_error" only announces a retry
                         return new CodexRecord.LegacyError(p2.Str("message") is { } m ? TextSanitizer.OneLine(m, 90) : null, at);
                 }
                 return new CodexRecord.Other(at);
@@ -184,7 +206,7 @@ public static class CodexRecordDecoder
                 return new CodexRecord.TurnContext(p2.Str("cwd"), p2.Str("approval_policy"), at);
             case "session_meta":
             {
-                var src = p2["source"].AsStr() ?? (p2["source"] as JsonObject)?.Select(kv => kv.Key).Order().FirstOrDefault();
+                var src = p2.Str("source") ?? (p2.Get("source") as JsonObject)?.Select(kv => kv.Key).Order().FirstOrDefault();
                 return new CodexRecord.SessionMeta(new CodexSessionMeta(p2.Str("id"), p2.Str("cwd"), p2.Str("originator"), src,
                     p2.Str("cli_version")), at);
             }
@@ -223,8 +245,27 @@ public static class CodexRecordDecoder
         }
         var windows = new[] { Window(v.Get("primary")), Window(v.Get("secondary")) }.OfType<RateWindowObservation>().ToList();
         var reached = v.Str("rate_limit_reached_type") ?? v.Get("rate_limit_reached_type").Str("type") ?? v.Str("rateLimitReachedType");
-        return new CodexRateLimits(v.Str("limit_id") ?? v.Str("limitId"), v.Str("plan_type") ?? v.Str("planType"), windows, reached);
+        return new CodexRateLimits(v.Str("limit_id") ?? v.Str("limitId"), v.Str("plan_type") ?? v.Str("planType"), windows, reached)
+        {
+            LimitName = v.Str("limit_name") ?? v.Str("limitName"),
+            Credits = Credits(v.Get("credits")),
+            Spend = Spend(v.Get("individual_limit") ?? v.Get("individualLimit"), v.Bool("spend_control_reached") ?? v.Bool("spendControlReached")),
+        };
     }
+
+    internal static CodexCredits? Credits(JsonNode? v) => v is not JsonObject ? null
+        : new CodexCredits(v.Bool("has_credits") ?? v.Bool("hasCredits") ?? false, v.Bool("unlimited") ?? false, Amount(v.Get("balance")));
+
+    internal static CodexSpendLimit? Spend(JsonNode? v, bool? reached)
+    {
+        if (Amount(v.Get("limit")) is not { } limit || Amount(v.Get("used")) is not { } used
+            || (v.Num("remaining_percent") ?? v.Num("remainingPercent")) is not { } remaining) return null;
+        return new CodexSpendLimit("usd".Equals(v.Str("unit"), StringComparison.OrdinalIgnoreCase), limit, used, remaining,
+            TimeParsing.Flexible(v.Get("resets_at") ?? v.Get("resetsAt") ?? v.Get("reset_at")), reached);
+    }
+
+    /// <summary>Amounts arrive as decimal strings; accept plain numbers too.</summary>
+    private static string? Amount(JsonNode? v) => v.AsStr() ?? v.AsNum()?.ToString(CultureInfo.InvariantCulture);
 }
 
 public static class CodexActivity
@@ -320,6 +361,7 @@ public sealed class CodexThreadState
     public enum TurnKind { None, Active, Completed, Aborted }
 
     public TurnKind Turn { get; private set; } = TurnKind.None;
+    public string? TurnId { get; private set; }
     public DateTimeOffset? TurnAt { get; private set; }
     public CodexTurnError? TurnError { get; private set; }
     public Dictionary<string, PendingTool> Pending { get; } = [];
@@ -334,6 +376,7 @@ public sealed class CodexThreadState
     public void StartActive(DateTimeOffset? since)
     {
         Turn = TurnKind.Active;
+        TurnId = null;
         TurnAt = since;
     }
 
@@ -342,13 +385,16 @@ public sealed class CodexThreadState
         switch (r)
         {
             case CodexRecord.TaskStarted s:
-                Turn = TurnKind.Active; TurnAt = s.At; TurnError = null; Pending.Clear(); Activity = "Thinking…";
+                Turn = TurnKind.Active; TurnId = s.TurnId; TurnAt = s.At; TurnError = null; Pending.Clear(); Activity = "Thinking…";
                 break;
             case CodexRecord.TaskComplete c:
-                Turn = TurnKind.Completed; TurnAt = c.At; TurnError = c.Error; Pending.Clear(); Activity = null;
+                // An `error` event just before already said why this turn ended.
+                bool sameTurn = Turn == TurnKind.Completed && (c.TurnId is null || TurnId is null || c.TurnId == TurnId);
+                TurnError = c.Error ?? (sameTurn ? TurnError : null);
+                Turn = TurnKind.Completed; TurnId = c.TurnId; TurnAt = c.At; Pending.Clear(); Activity = null;
                 break;
             case CodexRecord.TurnAborted a:
-                Turn = TurnKind.Aborted; TurnAt = a.At; TurnError = null; Pending.Clear(); Activity = null;
+                Turn = TurnKind.Aborted; TurnId = a.TurnId; TurnAt = a.At; TurnError = null; Pending.Clear(); Activity = null;
                 break;
             case CodexRecord.ToolCall call:
                 Pending[call.CallId] = new PendingTool(call.CallId, call.Summary, call.At);
@@ -367,7 +413,7 @@ public sealed class CodexThreadState
             case CodexRecord.AgentMessage:
                 if (Pending.Count == 0) Activity = "Responding…";
                 break;
-            case CodexRecord.TokenCount { Limits: { } limits } t:
+            case CodexRecord.TokenCount { Limits: { } limits } t when limits.Replaces(RateLimits):
                 RateLimits = limits; RateLimitsAt = t.At;
                 break;
             case CodexRecord.TurnContext ctx:
@@ -496,6 +542,7 @@ public static class CodexThreadIndex
             while (r.Read()) cols.Add(r.GetString(1));
         }
         if (!cols.Contains("id")) return;
+        var spawned = SpawnedChildren(conn, ids);
         var wanted = new[] { "id", "name", "title", "cwd", "archived", "agent_role", "rollout_path", "updated_at_ms", "updated_at" }
             .Where(cols.Contains).ToList();
         using var cmd = conn.CreateCommand();
@@ -511,8 +558,24 @@ public static class CodexThreadIndex
             var title = Get("title") is { Length: > 0 } t ? t : null;
             DateTimeOffset? updated = long.TryParse(Get("updated_at_ms") ?? Get("updated_at"), out var ms) ? TimeParsing.Epoch(ms) : null;
             result[id] = new CodexThreadInfo(id, name ?? title, Get("cwd"), Get("archived") is "1",
-                Get("agent_role") is { Length: > 0 }, Get("rollout_path"), updated);
+                Get("agent_role") is { Length: > 0 } || spawned.Contains(id), Get("rollout_path"), updated);
         }
+    }
+
+    /// <summary>Threads another thread started (subagents that carry no role).</summary>
+    private static HashSet<string> SpawnedChildren(SqliteConnection conn, IReadOnlyCollection<string> ids)
+    {
+        var spawned = new HashSet<string>();
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            var ps = ids.Select((id, i) => { cmd.Parameters.AddWithValue($"$p{i}", id); return $"$p{i}"; });
+            cmd.CommandText = $"SELECT child_thread_id FROM thread_spawn_edges WHERE child_thread_id IN ({string.Join(",", ps)})";
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) if (!r.IsDBNull(0)) spawned.Add(r.GetString(0));
+        }
+        catch (SqliteException) { }   // Codex versions without that table
+        return spawned;
     }
 
     public static Dictionary<string, string> SessionIndexNames(CodexPaths paths)
@@ -529,7 +592,11 @@ public static class CodexThreadIndex
     }
 }
 
-public sealed record CodexRateLimitObservation(CodexRateLimits Limits, DateTimeOffset ObservedAt, UsageSource Source);
+public sealed record CodexRateLimitObservation(CodexRateLimits Limits, DateTimeOffset ObservedAt, UsageSource Source)
+{
+    /// <summary>Limits for single models or features (only the API lists them).</summary>
+    public IReadOnlyList<CodexRateLimits> Additional { get; init; } = [];
+}
 
 public static class CodexRolloutScanner
 {
@@ -545,10 +612,24 @@ public static class CodexRolloutScanner
         if (result is null) return null;
         records.Reverse();
         var state = new CodexThreadState();
+        // The first line says where the thread runs; the backward scan rarely gets that far.
+        if (SessionMeta(path) is { } meta) state.Apply(new CodexRecord.SessionMeta(meta, null));
         if (result.Exhausted && !records.Any(r => r is CodexRecord.TaskStarted))
             state.StartActive(records.Select(r => r.Timestamp).FirstOrDefault(t => t is not null));
         foreach (var r in records) state.Apply(r);
         return (state, result);
+    }
+
+    /// <summary>`session_meta` from the first line. It can carry very long instructions, so when the
+    /// line doesn't fit the fields are picked out of its prefix.</summary>
+    private static CodexSessionMeta? SessionMeta(string path)
+    {
+        if (FileReading.Read(path, 0, 64 << 10) is not { Length: > 0 } head) return null;
+        int end = Array.IndexOf(head, (byte)'\n');
+        if (end >= 0) return (CodexRecordDecoder.Decode(JsonLine.Complete(head[..end])) as CodexRecord.SessionMeta)?.Meta;
+        if (JsonSniff.CodexKinds(head.AsSpan(0, Math.Min(head.Length, 4096))).Type != "session_meta") return null;
+        string? Field(string key) => JsonSniff.String(key, head);
+        return new CodexSessionMeta(Field("id"), Field("cwd"), Field("originator"), Field("source"), Field("cli_version"));
     }
 
     public static List<string> NewestRollouts(CodexPaths paths, int limit = 3)
@@ -569,20 +650,19 @@ public static class CodexRolloutScanner
 
     public static CodexRateLimitObservation? LatestRateLimits(CodexPaths paths)
     {
+        CodexRateLimitObservation? withoutWindows = null;
         foreach (var path in NewestRollouts(paths))
         {
             CodexRateLimitObservation? found = null;
             BackwardScanner.Scan(path, 2 << 20, CodexRecordDecoder.MaxLineBytes, line =>
             {
-                if (CodexRecordDecoder.Decode(line) is CodexRecord.TokenCount { Limits: { } l } t && (l.LimitId is null or "codex"))
-                {
-                    found = new CodexRateLimitObservation(l, t.At ?? DateTimeOffset.MinValue, UsageSource.CodexRollout);
-                    return true;
-                }
-                return false;
+                if (CodexRecordDecoder.Decode(line) is not CodexRecord.TokenCount { Limits: { IsMain: true, HasValues: true } l } t) return false;
+                var reading = new CodexRateLimitObservation(l, t.At ?? DateTimeOffset.MinValue, UsageSource.CodexRollout);
+                if (l.HasWindows) found = reading; else withoutWindows ??= reading;
+                return l.HasWindows;
             });
             if (found is not null) return found;
         }
-        return null;
+        return withoutWindows;
     }
 }
