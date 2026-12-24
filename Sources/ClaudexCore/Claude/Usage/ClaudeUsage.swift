@@ -265,10 +265,10 @@ public enum ClaudeUsageParser {
 // MARK: - Provider
 
 public actor ClaudeUsageProvider {
-    /// The Claude app stops saving its usage numbers a day after its menu-bar icon was last opened.
+    /// The Claude app stops saving its usage numbers a day after its menu-bar icon was last right-clicked.
     public static let openClaudeApp = UsageHint(
-        text: "Click Claude's menu-bar icon to update",
-        help: "The Claude app keeps its usage numbers current for a day after you open its menu-bar icon")
+        text: "Right-click Claude's menu-bar icon to update",
+        help: "The Claude app keeps its usage numbers current for a day after you right-click its menu-bar icon. A normal click doesn't do it")
 
     public nonisolated let updates: AsyncStream<ProviderUsage>
     private nonisolated let continuation: AsyncStream<ProviderUsage>.Continuation

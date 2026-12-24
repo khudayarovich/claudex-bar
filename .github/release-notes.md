@@ -9,7 +9,7 @@ Live status and usage limits for **Claude Code** and **OpenAI Codex**: a traffic
 
 - **Codex's bars start full and drain, as in the Codex app.** They now match the number next to them: `68% left` is a bar about two thirds full. At 0 % left the empty bar turns dark red.
 - **Much lighter on the battery.** The lamps used to pulse the whole time an agent worked, which kept the display system busy. Now they pulse for a few seconds after a change and then stay lit.
-- **Old Claude numbers are no longer shown as current.** If you only use the Claude app, it stops saving its usage numbers a day after you last opened its menu-bar icon (tray icon on Windows). ClaudexBar now shows old numbers in grey, as `17%+` or `—`, and tells you to click that icon to update them.
+- **Old Claude numbers are no longer shown as current.** If you only use the Claude app, it stops saving its usage numbers a day after you last right-clicked its menu-bar icon (tray icon on Windows). ClaudexBar now shows old numbers in grey, as `17%+` or `—`, and tells you to right-click that icon to update them.
 
 ### New in 0.3.0
 

@@ -112,7 +112,7 @@ public class ClaudeUsageRegressionTests
         Assert.Equal(("Max 20×", 77d), (last!.Plan, last.Windows[0].UsedPercent));
     }
 
-    /// <summary>The Claude app stops saving its numbers unless its tray icon is opened, so an old one is not the current one.</summary>
+    /// <summary>The Claude app stops saving its numbers unless its tray icon is right-clicked, so an old one is not the current one.</summary>
     [Theory]
     [InlineData(10, "22%", "17%", true)]
     [InlineData(60, "22%+", "17%+", false)]

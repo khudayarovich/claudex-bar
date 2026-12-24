@@ -531,9 +531,9 @@ public sealed class CodexSessionSource : IDisposable
 
 public sealed class ClaudeUsageProvider : IDisposable
 {
-    /// <summary>The Claude app stops saving its usage numbers a day after its tray icon was last opened.</summary>
-    public static readonly UsageHint OpenClaudeApp = new("Click Claude's tray icon to update",
-        "The Claude app keeps its usage numbers current for a day after you open its tray icon");
+    /// <summary>The Claude app stops saving its usage numbers a day after its tray icon was last right-clicked.</summary>
+    public static readonly UsageHint OpenClaudeApp = new("Right-click Claude's tray icon to update",
+        "The Claude app keeps its usage numbers current for a day after you right-click its tray icon. A normal click doesn't do it");
 
     public event Action<ProviderUsage>? Changed;
     /// <summary>Turning it off drops the API's numbers; turning it on fetches at the next refresh.</summary>

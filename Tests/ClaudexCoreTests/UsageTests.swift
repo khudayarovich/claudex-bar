@@ -79,7 +79,7 @@ struct ClaudeUsageTests {
     }
 }
 
-/// The Claude app stops saving its numbers unless its menu-bar icon is opened.
+/// The Claude app stops saving its numbers unless its menu-bar icon is right-clicked.
 @Suite("Old Claude usage")
 struct OldClaudeUsageTests {
     let start = TimeParsing.iso8601("2026-12-24T18:42:00Z")!
