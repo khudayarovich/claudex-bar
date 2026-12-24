@@ -57,6 +57,8 @@ public sealed class ClaudeSessionSource : IDisposable
     private readonly Dictionary<string, DateTimeOffset> _locateAttempts = [];
     private readonly HashSet<string> _dirty = [];
     private bool _registryDirty = true;
+    private ClaudeContextSettings _contextSettings = new();
+    private FileStat?[]? _settingsStats;
     private ProviderSessions? _last;
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly Debouncer _debounce;
@@ -143,6 +145,7 @@ public sealed class ClaudeSessionSource : IDisposable
                 _items = _registry.Scan(_paths.SessionsDir);
                 if (_registry.TornNames.Count > 0) { _registryDirty = true; _debounce.Poke(); }
             }
+            ReadSettings();
             var sessions = new List<AgentSession>();
             var live = new HashSet<string>();
             foreach (var item in _items.Values)
@@ -156,7 +159,10 @@ public sealed class ClaudeSessionSource : IDisposable
                 var d = ClaudeStateDeriver.Derive(e, tracker?.State, item.Modified, now);
                 sessions.Add(new AgentSession($"claude:{sid}#{pid}", Provider.Claude, d.State, d.Since, d.Activity,
                     ClaudeStateDeriver.Title(e, tracker?.State), e.Cwd is null ? null : PathUtil.BaseName(e.Cwd), e.Cwd, e.Origin, pid,
-                    e.Origin.Kind == OriginKind.Desktop ? "Claude" : null, tracker?.State.LastRecordAt, d.Confidence));
+                    e.Origin.Kind == OriginKind.Desktop ? "Claude" : null, tracker?.State.LastRecordAt, d.Confidence)
+                {
+                    Context = tracker?.State is { ContextTokens: { } tokens, Model: { } model } ? _contextSettings.Usage(tokens, model, e.Version) : null,
+                });
             }
             foreach (var gone in _trackers.Keys.Where(k => !live.Contains(k)).ToList()) _trackers.Remove(gone);
             foreach (var gone in _locateAttempts.Keys.Where(k => !live.Contains(k)).ToList()) _locateAttempts.Remove(gone);
@@ -167,6 +173,14 @@ public sealed class ClaudeSessionSource : IDisposable
             _last = batch;
         }
         Changed?.Invoke(batch);
+    }
+
+    private void ReadSettings()
+    {
+        var stats = _paths.SettingsFiles.Select(FileReading.Stat).ToArray();
+        if (_settingsStats is not null && stats.SequenceEqual(_settingsStats)) return;
+        _settingsStats = stats;
+        _contextSettings = new ClaudeContextSettings(_paths.SettingsFiles.Select(f => FileReading.ReadAll(f, 4 << 20)).OfType<byte[]>());
     }
 
     private void UpdateTracker(string sid, string? cwd, DateTimeOffset now)
@@ -197,11 +211,15 @@ public sealed class ClaudeSessionSource : IDisposable
     private static Tracker? Bootstrap(string path)
     {
         var records = new List<ClaudeRecord>();
+        // Back to the start of the turn, and to the last reply for the size of the context.
+        bool sawTurnStart = false, sawContext = false;
         var result = BackwardScanner.Scan(path, 4 << 20, ClaudeRecordDecoder.MaxLineBytes, line =>
         {
             var r = ClaudeRecordDecoder.Decode(line);
             records.Add(r);
-            return r.IsTurnStart;
+            sawTurnStart |= r.IsTurnStart;
+            sawContext |= r.SettlesContext;
+            return sawTurnStart && sawContext;
         });
         if (result is null) return null;
         var state = new ClaudeTranscriptState();
@@ -390,7 +408,8 @@ public sealed class CodexSessionSource : IDisposable
                 var cwd = info?.Cwd ?? st.Cwd;
                 var title = info?.Title ?? (cwd is null ? null : PathUtil.BaseName(cwd)) ?? "Codex thread";
                 sessions.Add(new AgentSession($"codex:{id}", Provider.Codex, d.State, d.Since, d.Activity, TextSanitizer.OneLine(title, 60),
-                    cwd is null ? null : PathUtil.BaseName(cwd), cwd, origin, owner > 0 ? owner : null, appName, st.LastEventAt, d.Confidence));
+                    cwd is null ? null : PathUtil.BaseName(cwd), cwd, origin, owner > 0 ? owner : null, appName, st.LastEventAt, d.Confidence)
+                    { Context = st.Context });
             }
             foreach (var gone in _trackers.Keys.Where(k => !_loaded.ContainsKey(k)).ToList()) _trackers.Remove(gone);
             _dirty.Clear();
@@ -677,7 +696,8 @@ public sealed class ClaudeUsageProvider : IDisposable
             status = now - n > staleAfter ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
         }
         else status = UsageStatus.Ok;
-        var usage = new ProviderUsage(Provider.Claude, _credentialPlan ?? _accountPlan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest);
+        var usage = new ProviderUsage(Provider.Claude, _credentialPlan ?? _accountPlan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest)
+            { AccountTag = UsageHistory.TagFor(_organization) };
         if (usage.SameAs(_last)) return;
         _last = usage;
         Changed?.Invoke(usage);
@@ -711,7 +731,7 @@ public sealed class CodexUsageProvider : IDisposable
     private DateTimeOffset _nextAttempt = DateTimeOffset.MinValue, _lastAttempt = DateTimeOffset.MinValue;
     private DateTimeOffset? _rejectedAuthStamp;
     private static readonly string UserAgent = $"ClaudexBar/{typeof(CodexUsageProvider).Assembly.GetName().Version?.ToString(3)}";
-    private string? _problem;
+    private string? _problem, _accountId;
     private ProviderUsage? _last;
     private Timer? _timer;
 
@@ -788,6 +808,7 @@ public sealed class CodexUsageProvider : IDisposable
                 if (CodexUsageParser.ParseWham(result.Body, _clock()) is { } obs)
                 {
                     lock (_observations) _observations[UsageSource.CodexWham] = obs;
+                    _accountId = auth.AccountId;
                     _backoff.Succeeded();
                     _problem = null;
                 }
@@ -825,7 +846,8 @@ public sealed class CodexUsageProvider : IDisposable
             status = now - n > (fresh ? TimeSpan.FromMinutes(15) : TimeSpan.FromMinutes(30)) ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
         }
         else status = UsageStatus.Ok;
-        var usage = new ProviderUsage(Provider.Codex, plan, windows, reached, status, newest) { Notes = notes };
+        var usage = new ProviderUsage(Provider.Codex, plan, windows, reached, status, newest)
+            { Notes = notes, AccountTag = UsageHistory.TagFor(_accountId) };
         lock (_observations)
         {
             if (usage.SameAs(_last)) return;
@@ -855,9 +877,15 @@ public sealed class ClaudexEngine : IStatusFeed
     private int _publishedProviders;
     private UsageSnapshot _usage = UsageSnapshot.Empty;
     private Timer? _recheck;
+    private readonly UsageHistoryStore? _historyStore;
+    private readonly UsageHistory _history;
+    private DateTimeOffset _historySavedAt = DateTimeOffset.MinValue;
 
-    public ClaudexEngine(bool claudeUsageApi = true, bool codexUsageApi = true)
+    /// <param name="history">Where usage readings are kept for the forecast; null keeps them in memory only.</param>
+    public ClaudexEngine(bool claudeUsageApi = true, bool codexUsageApi = true, UsageHistoryStore? history = null)
     {
+        _historyStore = history;
+        _history = history?.Load() ?? new UsageHistory();
         var inspector = new LiveProcessInspector();
         var http = new LiveHttp();
         _claude = new ClaudeSessionSource(ClaudePaths.Standard(), inspector);
@@ -942,6 +970,9 @@ public sealed class ClaudexEngine : IStatusFeed
         UsageSnapshot snapshot;
         lock (_gate)
         {
+            u = _history.Record(u);
+            // Codex can log a reading every few seconds; the file only needs one a minute.
+            if ((DateTimeOffset.UtcNow - _historySavedAt).Duration() >= TimeSpan.FromMinutes(1)) SaveHistory();
             _usage = u.Provider == Provider.Claude
                 ? _usage with { Claude = u, GeneratedAt = DateTimeOffset.UtcNow }
                 : _usage with { Codex = u, GeneratedAt = DateTimeOffset.UtcNow };
@@ -950,8 +981,15 @@ public sealed class ClaudexEngine : IStatusFeed
         UsageChanged?.Invoke(snapshot);
     }
 
+    private void SaveHistory()
+    {
+        _historySavedAt = DateTimeOffset.UtcNow;
+        _historyStore?.Save(_history);
+    }
+
     public void Dispose()
     {
+        lock (_gate) SaveHistory();
         _recheck?.Dispose();
         _claude.Dispose();
         _codex.Dispose();

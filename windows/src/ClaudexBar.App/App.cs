@@ -19,6 +19,8 @@ internal sealed class App : Application
     private IStatusFeed? _feed;
     private IslandWindow? _island;
     private SettingsWindow? _settingsWindow;
+    private UpdateMonitor? _updates;
+    private readonly NativeMenuItem _updateItem = new();
     private TrayIcon? _tray;
     private DispatcherTimer? _tick, _fullScreen;
     private LampTriple _trayLamps = new(LampMode.Dim, LampMode.Dim, LampMode.Dim);
@@ -51,10 +53,12 @@ internal sealed class App : Application
 
         _settings = AppSettings.Load();
         _vm.Policy = new LampPolicy(TimeSpan.FromMinutes(_settings.FreshMinutes));
+        var updates = _updates = new UpdateMonitor(_settings, new LiveHttp());
         var actions = new IslandActions(
             ActivateSession: id => Win32.Activate(_vm.Session(id)),
             OpenSettings: OpenSettings,
             Refresh: () => _feed?.RefreshNow(),
+            OpenUpdate: updates.OpenPage,
             Quit: () => desktop.Shutdown());
         _island = new IslandWindow(_vm, _settings, actions, Options.ReduceMotion);
         _vm.Peek += events => Dispatcher.UIThread.Post(() =>
@@ -65,11 +69,17 @@ internal sealed class App : Application
         });
         _vm.Changed += () => Dispatcher.UIThread.Post(UpdateTray);
 
-        _feed = Options.Demo ? new DemoFeed(Options.DemoScenario) : new ClaudexEngine(_settings.ClaudeUsageApi, _settings.CodexUsageApi);
+        _feed = Options.Demo ? new DemoFeed(Options.DemoScenario) : new ClaudexEngine(_settings.ClaudeUsageApi, _settings.CodexUsageApi, UsageHistoryStore.Standard());
         _feed.SessionsChanged += s => Dispatcher.UIThread.Post(() => _vm.Apply(s));
         _feed.UsageChanged += u => Dispatcher.UIThread.Post(() => _vm.Apply(u));
 
         CreateTray(desktop);
+        updates.Changed += () =>
+        {
+            _vm.SetUpdate(updates.Available);
+            ShowUpdateInTray();
+        };
+        if (!Options.Demo) updates.SetEnabled(_settings.CheckForUpdates);
         _island.Show();
         _feed.Start();
 
@@ -80,7 +90,7 @@ internal sealed class App : Application
         _fullScreen.Start();
 
         if (Options.Present == "expanded") Dispatcher.UIThread.Post(() => _island.Present(IslandMode.Expanded, pinned: true), DispatcherPriority.Background);
-        desktop.Exit += (_, _) => { _feed.Dispose(); _tray?.Dispose(); };
+        desktop.Exit += (_, _) => { _feed.Dispose(); updates.Dispose(); _tray?.Dispose(); };
         base.OnFrameworkInitializationCompleted();
     }
 
@@ -88,6 +98,7 @@ internal sealed class App : Application
     {
         PeekKind.Attention => _settings.PeekAttention,
         PeekKind.Finished => _settings.PeekFinished,
+        PeekKind.Forecast => _settings.PeekForecast,
         _ => _settings.PeekUsage,
     };
 
@@ -98,7 +109,7 @@ internal sealed class App : Application
             _settingsWindow.Activate();
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings, SettingsChanged);
+        _settingsWindow = new SettingsWindow(_settings, _updates!, SettingsChanged);
         _settingsWindow.Show();
         _settingsWindow.Activate();
     }
@@ -109,7 +120,9 @@ internal sealed class App : Application
         _vm.Tick();
         _island?.Refresh();
         _island?.Reposition();
-        if (_feed is ClaudexEngine engine) engine.SetUsageApis(_settings.ClaudeUsageApi, _settings.CodexUsageApi);
+        if (_feed is not ClaudexEngine engine) return;
+        engine.SetUsageApis(_settings.ClaudeUsageApi, _settings.CodexUsageApi);
+        _updates?.SetEnabled(_settings.CheckForUpdates);
     }
 
     // MARK: - Tray
@@ -125,6 +138,7 @@ internal sealed class App : Application
         settings.Click += (_, _) => OpenSettings();
         var quit = new NativeMenuItem("Quit ClaudexBar");
         quit.Click += (_, _) => desktop.Shutdown();
+        _updateItem.Click += (_, _) => _updates?.OpenPage();
         menu.Items.Add(pin);
         menu.Items.Add(refresh);
         menu.Items.Add(settings);
@@ -133,6 +147,15 @@ internal sealed class App : Application
         _tray = new TrayIcon { ToolTipText = "ClaudexBar", Menu = menu, Icon = TrayIconRenderer.Render(_trayLamps), IsVisible = true };
         _tray.Clicked += (_, _) => _island?.TogglePin();
         TrayIcon.SetIcons(this, [_tray]);
+    }
+
+    private void ShowUpdateInTray()
+    {
+        if (_tray?.Menu is not { } menu) return;
+        menu.Items.Remove(_updateItem);
+        if (_updates?.Available is not { } version) return;
+        _updateItem.Header = $"Get version {version}…";
+        menu.Items.Insert(0, _updateItem);
     }
 
     /// <summary>The tray icon is a tiny traffic light showing every state present across both agents.</summary>

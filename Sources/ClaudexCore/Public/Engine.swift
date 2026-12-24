@@ -6,6 +6,8 @@ public struct EngineConfiguration: Sendable {
     public var claudeUsageAPI = true
     public var codexUsageAPI = true
     public var codexAppServerFallback = true
+    /// Where usage readings are kept for the forecast; nil keeps them in memory only.
+    public var history: UsageHistoryStore?
 
     public init(claudePaths: ClaudePaths = .standard(), codexPaths: CodexPaths = .standard()) {
         self.claudePaths = claudePaths
@@ -41,6 +43,9 @@ public actor ClaudexEngine: StatusFeed {
     private var smoother = StateSmoother()
     private var recheck: Task<Void, Never>?
     private var usage = UsageSnapshot.empty
+    private let historyStore: UsageHistoryStore?
+    private var history: UsageHistory
+    private var historySavedAt = Date.distantPast
     private var lastPublished: SessionSnapshot?
     private var tasks: [Task<Void, Never>] = []
     private var started = false
@@ -49,6 +54,8 @@ public actor ClaudexEngine: StatusFeed {
         let fs = LiveFileSystem()
         let inspector = LibprocInspector()
         let http = URLSessionHTTPClient()
+        historyStore = configuration.history
+        history = configuration.history?.load() ?? UsageHistory()
         claudeSessions = ClaudeSessionSource(paths: configuration.claudePaths, fs: fs, inspector: inspector)
         codexSessions = CodexSessionSource(paths: configuration.codexPaths, fs: fs, inspector: inspector)
         var claudeOptions = ClaudeUsageProvider.Options()
@@ -99,6 +106,7 @@ public actor ClaudexEngine: StatusFeed {
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
         recheck?.cancel()
+        saveHistory(force: true)
         await claudeSessions.stop()
         await codexSessions.stop()
         await claudeUsage.stop()
@@ -156,7 +164,18 @@ public actor ClaudexEngine: StatusFeed {
         }
     }
 
-    private func setUsage(_ u: ProviderUsage) {
+    /// Codex can log a reading every few seconds; the file only needs one a minute.
+    private func saveHistory(force: Bool = false) {
+        let now = Date()
+        guard force || abs(now.timeIntervalSince(historySavedAt)) >= 60 else { return }
+        historySavedAt = now
+        historyStore?.save(history)
+    }
+
+    private func setUsage(_ reading: ProviderUsage) {
+        let before = history
+        let u = history.record(reading)
+        if history != before { saveHistory() }
         switch u.provider {
         case .claude: usage.claude = u
         case .codex: usage.codex = u

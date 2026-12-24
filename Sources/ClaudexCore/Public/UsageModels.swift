@@ -44,6 +44,8 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
     public var hasSliverLeft = false
     /// Applies only to one model or feature, so it never drives the ring or the pop-outs.
     public var isExtra = false
+    /// Where the window is heading at the current pace, once there are enough readings.
+    public var forecast: UsageForecast? = nil
 
     public init(
         id: String, kind: WindowKind, label: String, usedPercent: Double?, resetsAt: Date?,
@@ -72,22 +74,18 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
         copy.resetIsEstimate = false
         copy.detail = nil
         copy.hasSliverLeft = false
+        copy.forecast = nil
         return copy
     }
 
-    /// Used fraction, 0…1.
+    /// Used fraction, 0…1. Rings and bars fill with it on both sides, so a longer line always means more used.
     public var fraction: Double? { usedPercent.map { min(max($0 / 100, 0), 1) } }
     /// 100 − used, 0…100.
     public var remainingPercent: Double? { usedPercent.map { min(max(100 - $0, 0), 100) } }
-
-    /// What a ring or bar fills: the used part for Claude, the part that's left for Codex.
-    public func displayFraction(_ provider: Provider) -> Double? {
-        provider.showsRemainingUsage ? remainingPercent.map { $0 / 100 } : fraction
-    }
 }
 
 extension Provider {
-    /// Each side counts the way its own app does: Claude shows what's used, Codex what's left.
+    /// The numbers read the way each app writes them: what's used for Claude, what's left for Codex.
     public var showsRemainingUsage: Bool { self == .codex }
 }
 
@@ -119,6 +117,8 @@ public struct ProviderUsage: Sendable, Hashable {
     public var status: UsageStatus
     public var lastSuccessAt: Date?
     public var notes: [UsageNote] = []
+    /// Tells accounts apart without naming them, so one account's pace isn't applied to another.
+    public var accountTag: String?
 
     public init(provider: Provider, plan: String? = nil, windows: [UsageWindow] = [], limitReached: Bool = false,
                 status: UsageStatus = .loading, lastSuccessAt: Date? = nil) {

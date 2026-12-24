@@ -29,8 +29,7 @@ struct CodexDisplayTests {
         #expect(Formatters.usage(window(32), .claude) == "32%")
         #expect(Formatters.usage(window(130), .codex) == "0% left")
         #expect(Formatters.usage(window(nil), .codex) == "—")
-        #expect(window(32).displayFraction(.codex) == 0.68)
-        #expect(window(32).displayFraction(.claude) == 0.32)
+        #expect(window(32).fraction == 0.32)   // rings and bars fill with usage on both sides
     }
 
     @Test func codexResetIsAClockTime() {

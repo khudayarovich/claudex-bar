@@ -99,7 +99,7 @@ enum SessionsCommand {
         case .green: lamp = "GREEN "
         }
         let age = Int(Date().timeIntervalSince(s.stateSince))
-        return "\(lamp) [\(s.origin.badge)] \(s.title) — \(s.activity) (since \(age)s, pid \(s.pid.map(String.init) ?? "-"), \(s.confidence))"
+        return "\(lamp) [\(s.origin.badge)] \(s.title) — \(s.activity) \(s.context.map { " · \(Formatters.context($0, s.provider)) (\(Formatters.tokens($0.tokens)) of \(Formatters.tokens($0.window)))" } ?? "") (since \(age)s, pid \(s.pid.map(String.init) ?? "-"), \(s.confidence))"
     }
 }
 
@@ -109,7 +109,7 @@ enum UsageCommand {
         for w in u.windows {
             let pct = Formatters.usage(w, u.provider)
             let reset = Formatters.reset(w, u.provider, now: Date()) ?? "reset time unknown"
-            out += "\n    \(w.label.padding(toLength: max(16, w.label.count), withPad: " ", startingAt: 0)) \(pct.padding(toLength: 9, withPad: " ", startingAt: 0)) \(reset)  [\(w.source.displayName), \(Durations.short(-w.fetchedAt.timeIntervalSinceNow)) old\(w.isReset ? ", reset" : "")]" + (w.detail.map { " \($0)" } ?? "")
+            out += "\n    \(w.label.padding(toLength: max(16, w.label.count), withPad: " ", startingAt: 0)) \(pct.padding(toLength: 9, withPad: " ", startingAt: 0)) \(reset)  [\(w.source.displayName), \(Durations.short(-w.fetchedAt.timeIntervalSinceNow)) old\(w.isReset ? ", reset" : "")]" + (w.detail.map { " \($0)" } ?? "") + (Formatters.forecast(w, now: Date()).map { " — \($0)" } ?? "")
         }
         for n in u.notes { out += "\n    \(n.label): \(n.value)" }
         return out

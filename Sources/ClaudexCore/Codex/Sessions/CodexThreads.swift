@@ -168,12 +168,16 @@ public enum CodexRolloutScanner {
     public static func bootstrap(path: String, fs: FileSystemReading, budget: Int = 8 << 20)
         -> (state: CodexThreadState, result: BackwardScanner.Result)? {
         let box = CodexRecordBox()
+        // Back to the start of the turn, and to the last reading of the context size.
+        var sawTurnStart = false, sawContext = false
         guard let result = BackwardScanner.scan(
             fs, path: path, budget: budget, maxLineBytes: CodexRecordDecoder.maxLineBytes,
             stop: { line in
                 let r = CodexRecordDecoder.decode(line)
                 box.records.append(r)
-                return r.isTaskStarted
+                if r.isTaskStarted { sawTurnStart = true }
+                if case .tokenCount(_, _, .some) = r { sawContext = true }
+                return sawTurnStart && sawContext
             }
         ) else { return nil }
         var state = CodexThreadState()
@@ -232,7 +236,7 @@ public enum CodexRolloutScanner {
         for path in newestRollouts(paths: paths, fs: fs) {
             var found: CodexRateLimitObservation?
             _ = BackwardScanner.scan(fs, path: path, budget: 2 << 20, maxLineBytes: CodexRecordDecoder.maxLineBytes) { line in
-                if case let .tokenCount(limits?, at) = CodexRecordDecoder.decode(line), limits.isMain, limits.hasValues {
+                if case let .tokenCount(limits?, at, _) = CodexRecordDecoder.decode(line), limits.isMain, limits.hasValues {
                     let reading = CodexRateLimitObservation(limits: limits, observedAt: at ?? .distantPast, source: .codexRollout)
                     if limits.hasWindows { found = reading } else { withoutWindows = withoutWindows ?? reading }
                     return limits.hasWindows

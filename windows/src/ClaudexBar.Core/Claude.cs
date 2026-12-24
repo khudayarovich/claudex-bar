@@ -45,6 +45,14 @@ public sealed record ClaudePaths(string Home, string DesktopSupport, string Acco
 
     public string SessionsDir => Path.Combine(Home, "sessions");
     public string ProjectsDir => Path.Combine(Home, "projects");
+    /// <summary>Claude Code's settings, highest precedence first. Project settings are left out, as on the Mac.</summary>
+    public IReadOnlyList<string> SettingsFiles =>
+    [
+        OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClaudeCode", "managed-settings.json")
+            : "/Library/Application Support/ClaudeCode/managed-settings.json",
+        Path.Combine(Home, "settings.json"),
+    ];
     public string CredentialsFile => Path.Combine(Home, ".credentials.json");
     public string PlanUsageHistory => Path.Combine(DesktopSupport, "plan-usage-history.json");
 
@@ -261,7 +269,13 @@ public abstract record ClaudeRecord
     public sealed record UserPrompt(DateTimeOffset? At, bool IsInterrupt) : ClaudeRecord;
     public sealed record ToolResults(List<string> Ids, DateTimeOffset? At) : ClaudeRecord;
     public sealed record Assistant(DateTimeOffset? At, string? MessageId, string? StopReason, List<PendingTool> ToolUses,
-        bool IsApiError, string? ErrorCategory, string? ErrorText) : ClaudeRecord;
+        bool IsApiError, string? ErrorCategory, string? ErrorText) : ClaudeRecord
+    {
+        /// <summary>Tokens the request sent: the size of the context at this reply.</summary>
+        public int? ContextTokens { get; init; }
+        public string? Model { get; init; }
+    }
+    public sealed record Compacted(DateTimeOffset? At) : ClaudeRecord;
     public sealed record ApiRetry(RetryInfo Info) : ClaudeRecord;
     public sealed record Title(TitleKind Kind, string Value) : ClaudeRecord;
     public sealed record Sidechain : ClaudeRecord;
@@ -273,11 +287,15 @@ public abstract record ClaudeRecord
         ToolResults t => t.At,
         Assistant a => a.At,
         ApiRetry r => r.Info.At,
+        Compacted c => c.At,
         Other o => o.At,
         _ => null,
     };
 
     public bool IsTurnStart => this is UserPrompt { IsInterrupt: false };
+
+    /// <summary>Says how large the context is (or that it was just compacted).</summary>
+    public bool SettlesContext => this is Compacted or Assistant { ContextTokens: not null };
 }
 
 public static class ClaudeRecordDecoder
@@ -324,8 +342,13 @@ public static class ClaudeRecordDecoder
                 }
                 bool isError = o.Bool("isApiErrorMessage") == true || (message.Str("model") == "<synthetic>" && o["error"] is not null);
                 return new ClaudeRecord.Assistant(at, message.Str("id"), message.Str("stop_reason"), tools, isError,
-                    isError ? o["error"].AsStr() : null, isError && firstText is not null ? TextSanitizer.OneLine(firstText, 90) : null);
+                    isError ? o["error"].AsStr() : null, isError && firstText is not null ? TextSanitizer.OneLine(firstText, 90) : null)
+                {
+                    ContextTokens = isError ? null : ContextTokens(message.Get("usage")), Model = message.Str("model"),
+                };
             }
+            case "system" when o.Str("subtype") == "compact_boundary":
+                return new ClaudeRecord.Compacted(at);
             case "system" when o.Str("subtype") == "api_error":
             {
                 var err = o["error"];
@@ -338,6 +361,14 @@ public static class ClaudeRecordDecoder
             case "ai-title" when o.Str("aiTitle") is { Length: > 0 } t: return new ClaudeRecord.Title(TitleKind.Ai, t);
             default: return new ClaudeRecord.Other(at);
         }
+    }
+
+    /// <summary>Everything the request sent, cached or not.</summary>
+    private static int? ContextTokens(JsonNode? usage)
+    {
+        double sum = new[] { "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" }
+            .Sum(k => usage.Num(k) is { } n and > 0 and < 1e9 ? n : 0);
+        return sum is > 0 and < int.MaxValue ? (int)sum : null;
     }
 
     public static bool IsInterrupt(string s) => s.StartsWith("[Request interrupted by user", StringComparison.Ordinal);
@@ -367,6 +398,9 @@ public sealed class ClaudeTranscriptState
     public DateTimeOffset? LastRecordAt { get; private set; }
     public Dictionary<TitleKind, string> Titles { get; } = [];
     public bool SawTurnStart { get; private set; }
+    public int? ContextTokens { get; private set; }
+    public string? Model { get; private set; }
+    private DateTimeOffset? _compactedAt;
     private readonly Queue<string> _resolvedOrder = new();
     private readonly HashSet<string> _resolved = [];
 
@@ -414,12 +448,19 @@ public sealed class ClaudeTranscriptState
                         LastMessageHasToolUse = a.ToolUses.Count > 0;
                     }
                     else if (a.ToolUses.Count > 0) LastMessageHasToolUse = true;
+                    if (a is { ContextTokens: { } tokens, Model: { } model } && (_compactedAt is null || a.At > _compactedAt))
+                        (ContextTokens, Model) = (tokens, model);
                 }
                 foreach (var t in a.ToolUses.Where(t => !_resolved.Contains(t.Id))) Pending[t.Id] = t;
                 if (Error is { At: { } eat } && a.At is { } aat && aat > eat) Error = null;
                 break;
             case ClaudeRecord.ApiRetry r:
                 LastRetry = r.Info;
+                break;
+            case ClaudeRecord.Compacted c:
+                // The new size is known with the next reply; the logged one leaves out the instructions.
+                ContextTokens = null;
+                _compactedAt = c.At ?? _compactedAt;
                 break;
             case ClaudeRecord.Title t:
                 Titles[t.Kind] = t.Value;

@@ -36,9 +36,11 @@ final class Preferences {
     var peekAttention: Bool { didSet { save("peekAttention", peekAttention) } }
     var peekFinished: Bool { didSet { save("peekFinished", peekFinished) } }
     var peekUsage: Bool { didSet { save("peekUsage", peekUsage) } }
+    var peekForecast: Bool { didSet { save("peekForecast", peekForecast) } }
     var sound: Bool { didSet { save("sound", sound) } }
     var claudeUsageAPI: Bool { didSet { save("claudeUsageAPI", claudeUsageAPI) } }
     var codexUsageAPI: Bool { didSet { save("codexUsageAPI", codexUsageAPI) } }
+    var checkForUpdates: Bool { didSet { save("checkForUpdates", checkForUpdates) } }
     var freshMinutes: Int { didSet { save("freshMinutes", freshMinutes) } }
 
     init(defaults: UserDefaults = .standard) {
@@ -54,9 +56,11 @@ final class Preferences {
         peekAttention = bool("peekAttention", true)
         peekFinished = bool("peekFinished", true)
         peekUsage = bool("peekUsage", true)
+        peekForecast = bool("peekForecast", true)
         sound = bool("sound", false)
         claudeUsageAPI = bool("claudeUsageAPI", true)
         codexUsageAPI = bool("codexUsageAPI", true)
+        checkForUpdates = bool("checkForUpdates", true)
         let minutes = defaults.integer(forKey: "freshMinutes")
         freshMinutes = minutes > 0 ? minutes : 30
         loading = false
@@ -73,6 +77,7 @@ final class Preferences {
         case .attention: return peekAttention
         case .finished: return peekFinished
         case .usage: return peekUsage
+        case .forecast: return peekForecast
         }
     }
 }

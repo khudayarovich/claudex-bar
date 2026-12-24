@@ -23,12 +23,16 @@ enum LaunchAtLogin {
 final class SettingsWindowController {
     private var window: NSWindow?
     private let prefs: Preferences
+    private let updates: UpdateMonitor
 
-    init(prefs: Preferences) { self.prefs = prefs }
+    init(prefs: Preferences, updates: UpdateMonitor) {
+        self.prefs = prefs
+        self.updates = updates
+    }
 
     func show() {
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView(prefs: prefs))
+            let host = NSHostingController(rootView: SettingsView(prefs: prefs, updates: updates))
             host.sizingOptions = [.preferredContentSize]
             let w = NSWindow(contentViewController: host)
             w.title = "ClaudexBar Settings"
@@ -46,12 +50,17 @@ final class SettingsWindowController {
 
 struct SettingsView: View {
     @Bindable var prefs: Preferences
+    let updates: UpdateMonitor
     @State private var loginStatus = LaunchAtLogin.status
 
     /// Registered but not yet approved still counts as on.
     private var launchAtLogin: Binding<Bool> {
         Binding(get: { loginStatus == .enabled || loginStatus == .requiresApproval },
                 set: { LaunchAtLogin.set($0); loginStatus = LaunchAtLogin.status })
+    }
+
+    private var updateButton: some View {
+        Button("Get version \(updates.available?.description ?? "")…") { updates.openPage() }
     }
 
     var body: some View {
@@ -66,6 +75,12 @@ struct SettingsView: View {
                     } else if loginStatus == .requiresApproval {
                         Button("Approve in System Settings…") { SMAppService.openSystemSettingsLoginItems() }
                     }
+                }
+                Section("Updates") {
+                    Toggle("Check for a new version once a day", isOn: $prefs.checkForUpdates)
+                    Text("Asks GitHub for the latest release number. Nothing is downloaded or installed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if updates.available != nil { updateButton }
                 }
                 Section("Traffic lights") {
                     Stepper("Finished turns stay bright for \(prefs.freshMinutes) min",
@@ -101,6 +116,7 @@ struct SettingsView: View {
                     Toggle("A session needs approval or an answer", isOn: $prefs.peekAttention)
                     Toggle("A turn longer than 20 s finishes", isOn: $prefs.peekFinished)
                     Toggle("Usage crosses 80 % or 100 %", isOn: $prefs.peekUsage)
+                    Toggle("A limit looks set to run out before it resets", isOn: $prefs.peekForecast)
                     Toggle("Play a sound when a session needs you", isOn: $prefs.sound)
                 }
             }
@@ -132,6 +148,7 @@ struct SettingsView: View {
                 Text("ClaudexBar").font(.title2.weight(.semibold))
                 Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
                     .foregroundStyle(.secondary)
+                if updates.available != nil { updateButton }
                 Text("by Farrukh Yuldashev")
                     .font(.body.weight(.medium))
                 Text("Live status and usage limits for Claude Code and Codex, around your notch.")

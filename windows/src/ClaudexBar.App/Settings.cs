@@ -16,10 +16,14 @@ internal sealed class AppSettings
     public bool PeekAttention { get; set; } = true;
     public bool PeekFinished { get; set; } = true;
     public bool PeekUsage { get; set; } = true;
+    public bool PeekForecast { get; set; } = true;
     public bool Sound { get; set; }
     public bool ClaudeUsageApi { get; set; } = true;
     public bool CodexUsageApi { get; set; } = true;
     public int FreshMinutes { get; set; } = 30;
+    public bool CheckForUpdates { get; set; } = true;
+    public DateTimeOffset? LastUpdateCheck { get; set; }
+    public string? LatestVersion { get; set; }
 
     private static string FilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ClaudexBar", "settings.json");
@@ -47,7 +51,7 @@ internal sealed class AppSettings
 
 internal sealed class SettingsWindow : Window
 {
-    public SettingsWindow(AppSettings settings, Action changed)
+    public SettingsWindow(AppSettings settings, UpdateMonitor updates, Action changed)
     {
         Title = "ClaudexBar Settings";
         Width = 440;
@@ -94,6 +98,7 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Toggle("A session needs approval or an answer", settings.PeekAttention, v => settings.PeekAttention = v));
         panel.Children.Add(Toggle("A turn longer than 20 s finishes", settings.PeekFinished, v => settings.PeekFinished = v));
         panel.Children.Add(Toggle("Usage crosses 80 % or 100 %", settings.PeekUsage, v => settings.PeekUsage = v));
+        panel.Children.Add(Toggle("A limit looks set to run out before it resets", settings.PeekForecast, v => settings.PeekForecast = v));
         panel.Children.Add(Toggle("Play a sound when a session needs you", settings.Sound, v => settings.Sound = v));
 
         panel.Children.Add(Header("Usage limits"));
@@ -104,6 +109,19 @@ internal sealed class SettingsWindow : Window
             Text = "Logins are only read, never refreshed or stored. Otherwise the numbers the Claude app and Codex already saved are used.",
             TextWrapping = TextWrapping.Wrap, Opacity = 0.6, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
         });
+        panel.Children.Add(Header("Updates"));
+        panel.Children.Add(Toggle("Check for a new version once a day", settings.CheckForUpdates, v => settings.CheckForUpdates = v));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Asks GitHub for the latest release number. Nothing is downloaded or installed.",
+            TextWrapping = TextWrapping.Wrap, Opacity = 0.6, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
+        });
+        if (updates.Available is { } version)
+        {
+            var get = new Button { Content = $"Get version {version}…", Margin = new Thickness(0, 6, 0, 0) };
+            get.Click += (_, _) => updates.OpenPage();
+            panel.Children.Add(get);
+        }
         panel.Children.Add(Header("About"));
         panel.Children.Add(new TextBlock
         {
@@ -115,6 +133,7 @@ internal sealed class SettingsWindow : Window
             Text = "Live status and usage limits for Claude Code and Codex. Not affiliated with Anthropic or OpenAI.",
             TextWrapping = TextWrapping.Wrap, Opacity = 0.55, FontSize = 11, Margin = new Thickness(0, 2, 0, 0),
         });
+        MaxHeight = Math.Max(400, (Screens.Primary?.WorkingArea.Height ?? 900) / (Screens.Primary?.Scaling ?? 1) - 60);
         Content = new ScrollViewer { Content = panel };
     }
 }

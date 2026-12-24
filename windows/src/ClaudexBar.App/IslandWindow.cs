@@ -13,7 +13,7 @@ namespace ClaudexBar.App;
 
 internal enum IslandMode { Collapsed, Peek, Expanded }
 
-internal sealed record IslandActions(Action<string> ActivateSession, Action OpenSettings, Action Refresh, Action Quit);
+internal sealed record IslandActions(Action<string> ActivateSession, Action OpenSettings, Action Refresh, Action OpenUpdate, Action Quit);
 
 /// <summary>Layout constants shared by the window frame and the content, so they can't disagree.</summary>
 internal static class Metrics
@@ -507,14 +507,59 @@ internal sealed class IslandWindow : Window
             row.Children.Add(bar);
             card.Children.Add(row);
         }
+        if (s.Forecast is { } forecast)
+        {
+            var orange = new SolidColorBrush(Palette.Orange);
+            var line = new DockPanel { Height = Metrics.UsageRow, Background = Brushes.Transparent };
+            var icon = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Icons.Hourglass, Stroke = orange, StrokeThickness = 1.2, StrokeJoin = PenLineJoin.Round, Width = 9, Height = 10,
+                Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0),
+            };
+            DockPanel.SetDock(icon, Dock.Left);
+            line.Children.Add(icon);
+            line.Children.Add(Text(forecast, 10, orange, FontWeight.Medium));
+            ToolTip.SetTip(line, s.ForecastHelp ?? forecast);
+            card.Children.Add(line);
+        }
         return card;
+    }
+
+    /// <summary>How full a session's context is: a short bar over "38% context".</summary>
+    private static Control ContextMeter(ContextModel c)
+    {
+        const double width = 54;
+        IBrush fill = c.IsHigh ? new SolidColorBrush(Palette.Orange) : new SolidColorBrush(Colors.White, 0.45);
+        var meter = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, Spacing = 5, Margin = new Thickness(0, 5, 0, 0), Background = Brushes.Transparent,
+            Children =
+            {
+                new Panel
+                {
+                    Width = width, Height = 3, HorizontalAlignment = HorizontalAlignment.Right,
+                    Children =
+                    {
+                        new Border { Background = Palette.Track, CornerRadius = new CornerRadius(1.5) },
+                        new Border { Background = fill, CornerRadius = new CornerRadius(1.5), Width = Math.Max(3, width * c.Fraction), HorizontalAlignment = HorizontalAlignment.Left },
+                    },
+                },
+                new TextBlock
+                {
+                    Text = c.Text, FontSize = 9, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Right,
+                    Foreground = c.IsHigh ? new SolidColorBrush(Palette.Orange) : Palette.Tertiary,
+                },
+            },
+        };
+        ToolTip.SetTip(meter, c.Help);
+        return meter;
     }
 
     private Control SessionRow(SessionRowModel r)
     {
         var light = new TrafficLight(single: true);
         light.Apply(r.Lamps, _reduceMotion);
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), Height = Metrics.Row };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"), Height = Metrics.Row };
         var titles = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 8, 0), Spacing = 1,
@@ -526,7 +571,7 @@ internal sealed class IslandWindow : Window
         };
         var right = new StackPanel
         {
-            VerticalAlignment = VerticalAlignment.Center, Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center, Spacing = 2, MinWidth = 62,   // keeps the meters in one column
             Children =
             {
                 Clock(new TextBlock { FontSize = 10.5, Foreground = Palette.Secondary, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Right },
@@ -540,7 +585,13 @@ internal sealed class IslandWindow : Window
         grid.Children.Add(glyph);
         Grid.SetColumn(titles, 2);
         grid.Children.Add(titles);
-        Grid.SetColumn(right, 3);
+        if (r.Context is { } context)
+        {
+            var meter = ContextMeter(context);
+            Grid.SetColumn(meter, 3);
+            grid.Children.Add(meter);
+        }
+        Grid.SetColumn(right, 4);
         grid.Children.Add(right);
         var button = new Button
         {
@@ -557,7 +608,28 @@ internal sealed class IslandWindow : Window
             ? (Formatters.Elapsed(d, DateTimeOffset.UtcNow) is var e && e == "now" ? "Updated just now" : $"Updated {e} ago")
             : "Starting…";
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Height = Metrics.Footer, Margin = new Thickness(6, 0) };
-        grid.Children.Add(Clock(Text("", 10, Palette.Tertiary), Updated));
+        var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Children = { Clock(Text("", 10, Palette.Tertiary), Updated) } };
+        if (_vm.Update is { } version)
+        {
+            var green = new SolidColorBrush(Palette.Green);
+            var update = new Button
+            {
+                Background = Brushes.Transparent, Padding = new Thickness(2), VerticalAlignment = VerticalAlignment.Center,
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 4,
+                    Children =
+                    {
+                        new Avalonia.Controls.Shapes.Path { Data = Icons.Download, Stroke = green, StrokeThickness = 1.3, StrokeLineCap = PenLineCap.Round, Width = 11, Height = 11, Stretch = Stretch.None, VerticalAlignment = VerticalAlignment.Center },
+                        Text($"Version {version} is available", 10, green, FontWeight.Medium),
+                    },
+                },
+            };
+            ToolTip.SetTip(update, "Open the download page on GitHub");
+            update.Click += (_, _) => _actions.OpenUpdate();
+            status.Children.Add(update);
+        }
+        grid.Children.Add(status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(IconButton(Icons.Refresh, "Refresh now", _actions.Refresh));
         buttons.Children.Add(IconButton(Icons.Pin, _pinned ? "Unpin" : "Keep open", TogglePin));

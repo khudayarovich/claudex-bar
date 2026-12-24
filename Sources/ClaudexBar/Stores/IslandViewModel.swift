@@ -18,6 +18,13 @@ final class IslandViewModel {
         var isNote = false
     }
 
+    struct ContextModel: Equatable {
+        var text: String
+        var fraction: Double
+        var isHigh: Bool
+        var help: String
+    }
+
     struct ProviderSummary: Equatable {
         var provider: Provider
         var lamps = LampTriple.allOff
@@ -27,6 +34,9 @@ final class IslandViewModel {
         var plan: String?
         var usage: [UsageRowModel] = []
         var usageNote: String?
+        /// "5h runs out around 15:40 at this pace", when that may come before the reset.
+        var forecast: String?
+        var forecastHelp: String?
         var accessibility = ""
 
         init(provider: Provider) {
@@ -46,6 +56,7 @@ final class IslandViewModel {
         var appBundleID: String?
         var pid: Int32?
         var isAttention: Bool
+        var context: ContextModel?
     }
 
     private(set) var claude = ProviderSummary(provider: .claude)
@@ -53,6 +64,8 @@ final class IslandViewModel {
     private(set) var rows: [SessionRowModel] = []
     private(set) var hiddenRowCount = 0
     private(set) var lastUpdate: Date?
+    /// A newer release of ClaudexBar.
+    var update: AppVersion?
 
     var policy = LampPolicy()
     var maxVisibleRows = 6
@@ -70,7 +83,8 @@ final class IslandViewModel {
     func session(id: String) -> AgentSession? { sessionsByID[id] }
 
     var contentMetrics: ExpandedContentMetrics {
-        let usageRows = min(maxUsageRows, max(1, max(claude.usage.count, codex.usage.count)))
+        func lines(_ s: ProviderSummary) -> Int { max(1, s.usage.count) + (s.forecast == nil ? 0 : 1) }
+        let usageRows = max(lines(claude), lines(codex))
         return ExpandedContentMetrics(usageRows: usageRows, sessionRows: rows.count, hasMoreRow: hiddenRowCount > 0)
     }
 
@@ -108,13 +122,20 @@ final class IslandViewModel {
                 title: s.title,
                 activity: s.activity, since: s.stateSince, badge: s.origin.badge,
                 appBundleID: s.appBundleID, pid: s.pid,
-                isAttention: s.state.lamp == .red
+                isAttention: s.state.lamp == .red,
+                context: s.context.map { Self.contextModel($0, s.provider) }
             )
         }
         set(\.rows, Array(visible))
         set(\.hiddenRowCount, max(0, ordered.count - visible.count))
         let newest = [sessions.generatedAt, usage.generatedAt].filter { $0 != .distantPast }.max()
         set(\.lastUpdate, newest)
+    }
+
+    private static func contextModel(_ c: ContextUsage, _ p: Provider) -> ContextModel {
+        ContextModel(text: Formatters.context(c, p), fraction: (c.usedPercent).rounded() / 100, isHigh: c.usedPercent >= 80,
+                     help: "\(Formatters.tokens(c.tokens)) of \(Formatters.tokens(c.window)) tokens in context"
+                         + (c.compacts ? " · Claude Code compacts it when it's nearly full" : ""))
     }
 
     private func makeSummary(_ p: Provider, lamps: AgentLamps, now: Date) -> ProviderSummary {
@@ -124,9 +145,12 @@ final class IslandViewModel {
         let u = usage[p]
         s.plan = u.plan
         let constrained = u.mostConstrained
-        s.ring = constrained?.displayFraction(p)
+        s.ring = constrained?.fraction
         s.ringLevel = UsageLevel(percent: constrained?.usedPercent)
         s.usage = Array(Self.usageRows(u, provider: p, now: now).prefix(maxUsageRows))
+        let soonest = Self.soonestForecast(u, now: now)
+        s.forecast = soonest.flatMap { Formatters.shortForecast($0, now: now) }
+        s.forecastHelp = soonest.flatMap { Formatters.forecast($0, now: now) }
         switch u.status {
         case .loading: s.usageNote = "Loading usage…"
         case .ok: s.usageNote = nil
@@ -142,16 +166,25 @@ final class IslandViewModel {
         if let c = constrained, c.usedPercent != nil {
             parts.append("\(c.label) usage \(Formatters.usage(c, p))" + (p.showsRemainingUsage ? "" : " used"))
         }
+        if let forecast = s.forecastHelp { parts.append(forecast) }
         s.accessibility = "\(p.displayName): " + parts.joined(separator: ", ")
         return s
+    }
+
+    /// The first limit that may run out before it resets. Old readings say nothing about the pace now.
+    private static func soonestForecast(_ u: ProviderUsage, now: Date) -> UsageWindow? {
+        guard case .ok = u.status, !u.isAtLimit else { return nil }
+        return u.windows.filter { w in w.forecast.map { $0.beforeReset != false && $0.runsOutAt > now } ?? false }
+            .min { $0.forecast!.runsOutAt < $1.forecast!.runsOutAt }
     }
 
     /// The plan's windows, then notes, then limits for single models: Codex's own order.
     private static func usageRows(_ u: ProviderUsage, provider p: Provider, now: Date) -> [UsageRowModel] {
         func row(_ w: UsageWindow) -> UsageRowModel {
-            let help = [w.label, w.detail, Formatters.reset(w, p, now: now), "from \(w.source.displayName)"]
+            let pace = w.forecast.flatMap { $0.beforeReset == false ? "lasts until it resets at this pace" : nil }
+            let help = [w.label, w.detail, Formatters.reset(w, p, now: now), pace, "from \(w.source.displayName)"]
             return UsageRowModel(id: w.id, label: w.label, percentText: Formatters.usage(w, p),
-                                 fraction: w.displayFraction(p), level: UsageLevel(percent: w.usedPercent),
+                                 fraction: w.fraction, level: UsageLevel(percent: w.usedPercent),
                                  resetText: Formatters.shortReset(w, p, now: now),
                                  resetHelp: help.compactMap { $0 }.joined(separator: " · "))
         }

@@ -58,7 +58,7 @@ struct CodexDecodingTests {
 
     @Test func rateLimitVariants() {
         let limits = CodexFixtures.records("token-count-variants.jsonl").compactMap { r -> CodexRateLimits? in
-            if case let .tokenCount(l, _) = r { return l }
+            if case let .tokenCount(l, _, _) = r { return l }
             return nil
         }
         #expect(limits.count == 4)
@@ -160,11 +160,19 @@ struct CodexDerivationTests {
 
     @Test func bootstrapFromTailFindsTheLastTurn() throws {
         let dir = TempDir()
-        let path = dir.write("rollout-2026-09-19T11-07-54-00000000-0000-4000-8000-00000000000c.jsonl",
-                             Fixture.text("codex/rollouts/orphan-then-new-start.jsonl"))
+        let log = Fixture.text("codex/rollouts/orphan-then-new-start.jsonl")
+        let reading = #"{"timestamp":"2026-09-19T06:06:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":60000},"model_context_window":258400}}}"# + "\n"
+        let path = dir.write("rollout-2026-09-19T11-07-54-00000000-0000-4000-8000-00000000000c.jsonl", log + reading)
         let (state, result) = try #require(CodexRolloutScanner.bootstrap(path: path, fs: LiveFileSystem()))
         #expect(result.reachedStop)
         #expect(state.turn == .active(id: "t2", startedAt: TimeParsing.epoch(1_789_797_900)))
+        #expect(state.context?.tokens == 60_000)
+
+        // Without a context reading in the last turn it looks further back; the turn stays the same.
+        let bare = dir.write("bare.jsonl", log)
+        let (bareState, bareResult) = try #require(CodexRolloutScanner.bootstrap(path: bare, fs: LiveFileSystem()))
+        #expect(bareResult.reachedStart)
+        #expect(bareState.turn == state.turn)
     }
 
     @Test func exhaustedBudgetPreseedsAnActiveTurn() throws {

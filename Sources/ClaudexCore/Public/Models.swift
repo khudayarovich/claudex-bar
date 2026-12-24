@@ -106,6 +106,8 @@ public struct AgentSession: Sendable, Hashable, Identifiable {
     public var appBundleID: String?
     public var lastEventAt: Date?
     public var confidence: Confidence
+    /// How full the context is; nil until the session has a reply, or when it can't be known.
+    public var context: ContextUsage? = nil
 
     public init(
         id: String, provider: Provider, state: SessionState, stateSince: Date, activity: String,

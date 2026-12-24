@@ -42,11 +42,18 @@ With several sessions, **every lamp whose state is present lights up**. Red and 
 
 The **ring** around each logo shows the plan's most constrained usage window: green below 50 % used, yellow below 80 %, orange below 100 %, red at the limit. No ring means no usage data yet.
 
-Each side counts the way its own app does. **Claude** shows how much you've used, so its ring and bars fill up. **Codex** shows how much is left, so they drain: `68% left`, with the time it resets.
+Rings and bars fill up as you use a plan, on both sides: a short line means little used. The numbers read the way each app writes them: **Claude** shows how much you've used (`32%`), **Codex** how much is left (`68% left`), with the time it resets.
 
 When a limit is reached, the bar and the ring turn red and the session says why:
 
 <img src="docs/mac-expanded-limits.png" alt="The panel with Claude's 5-hour window at 100 % and a session showing 'Usage limit reached'" width="900">
+
+## Will it last?
+
+<img src="docs/mac-expanded-forecast.png" alt="The panel with a forecast line under each side's limits saying when one would run out, a context meter on each session, and a note that a new version is available" width="900">
+
+- **Limit forecast.** ClaudexBar watches how fast each limit fills and says when it would run out: `5h runs out around 15:40 at this pace`. The line shows only when that looks set to happen before the reset. The pace is the last hour for a 5-hour window and the last day for a weekly one, so it needs a little while before it has something to say.
+- **Context meter.** Each session shows how full its context is, so you know when to compact or start fresh. It turns orange at 80 %. Hover it for the token counts. Claude's meter counts the way Claude Code does: against the size at which it compacts the conversation (400K tokens for current models unless you changed it), not the model's full 1M window. Codex shows how much is left, as Codex does.
 
 ## Using it
 
@@ -62,6 +69,7 @@ It also **pops out by itself** for a few seconds when something deserves a look,
 | A session needs approval or an answer — for 5 s | <img src="docs/mac-peek-approval.png" alt="Pop-out: Claude · api-server needs approval — Bash" width="477"> |
 | A turn longer than 20 s finishes — for 3 s | <img src="docs/mac-peek-done.png" alt="Pop-out: Done · report-agent, Codex" width="450"> |
 | Usage crosses 80 % or 100 % — for 4 s | <img src="docs/mac-peek-usage.png" alt="Pop-out: Claude 5h at 80 %, usage is high, resets in 1h 12m" width="514"><br>Codex says what's left: `Codex 5h: 20% left` |
+| A limit looks set to run out before it resets, once per window — for 4 s | <img src="docs/mac-peek-forecast.png" alt="Pop-out: Claude 5h runs out around 15:40 at this pace" width="492"> |
 
 Each kind of pop-out can be turned off in Settings, and a sound can play when a session needs you, even with its pop-out turned off.
 
@@ -98,8 +106,9 @@ ClaudexBar has no Dock icon. Everything lives on the island and its right-click 
 
 ### Updating and removing
 
+- **New versions:** ClaudexBar asks GitHub once a day and shows a link in the panel when there's a newer one. It never downloads or installs anything by itself.
 - **Update:** quit ClaudexBar, replace the app or exe with the new one, and start it again. Settings are kept.
-- **Remove on macOS:** turn off Launch at login, quit, and delete the app. Settings live in `~/Library/Preferences/dev.claudexbar.ClaudexBar.plist`.
+- **Remove on macOS:** turn off Launch at login, quit, and delete the app. Settings live in `~/Library/Preferences/dev.claudexbar.ClaudexBar.plist`, and usage readings in `~/Library/Application Support/ClaudexBar`.
 - **Remove on Windows:** turn off Launch at sign-in, quit from the tray, and delete the exe and the `%APPDATA%\ClaudexBar` folder.
 
 ## Settings
@@ -118,9 +127,11 @@ On macOS, open Settings from the right-click menu or the gear in the panel. On W
 | Pop out when a session needs approval or an answer | On | |
 | Pop out when a turn longer than 20 s finishes | On | |
 | Pop out when usage crosses 80 % or 100 % | On | |
+| Pop out when a limit looks set to run out before it resets | On | |
 | Play a sound when a session needs you | Off | |
 | Claude: ask Anthropic's usage API with Claude Code's login | On | When off, only the numbers the Claude app already saved are used |
 | Codex: ask ChatGPT's usage API with Codex's login | On | When off, only the limits Codex writes to its session logs are used |
+| Check for a new version once a day | On | Asks GitHub for the latest release number |
 
 ## Support the project
 
@@ -159,6 +170,8 @@ ClaudexBar reads the files Claude Code and Codex already keep up to date on your
 | --- | --- |
 | Claude session state | Claude Code's live session registry, `~/.claude/sessions/<pid>.json`: `busy`, `idle`, or `waiting` plus what it's waiting for. It's the same data `claude agents --json` prints |
 | Claude activity | The end of the session transcript, `~/.claude/projects/*/<session>.jsonl`: the tool running now, errors, retries |
+| Claude context size | The token counts of the latest reply in that transcript, against the auto-compact window from `~/.claude/settings.json` or Claude Code's default |
+| Codex context size | The token counts and context window Codex writes to its session log |
 | Codex session state | Codex's session logs, `~/.codex/sessions/**/rollout-*.jsonl` (turn started, finished or aborted; pending questions; the latest command), plus which sessions a running `codex` process actually has open |
 | Codex session names | `~/.codex/state_*.sqlite`, opened read-only, and `session_index.jsonl` |
 | Claude usage | Anthropic's usage endpoint, `api.anthropic.com/api/oauth/usage`, with Claude Code's saved login (the macOS Keychain, or `~/.claude/.credentials.json`) while that login holds a valid token. Otherwise, the numbers the Claude desktop app saved in its `plan-usage-history.json` |
@@ -167,6 +180,8 @@ ClaudexBar reads the files Claude Code and Codex already keep up to date on your
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected. On Windows, `~` is your user folder, and the Claude app's data is in `%APPDATA%\Claude`, or in its package folder under `%LOCALAPPDATA%\Packages` when the app is the Microsoft Store (MSIX) version.
 
 Usage is refreshed every 3 minutes for Claude and every 5 for Codex while that agent has sessions, and every 10 minutes otherwise. `Retry-After` and back-off are honored, and **Refresh now** asks right away. Limit windows are named by their length (**5h**, **Weekly**, **Monthly**), whatever the service calls them internally. When your Codex account has credits, a monthly spend limit or a separate limit for one model, each gets its own row. A limit for one model never drives the ring or a pop-out.
+
+The forecast comes from ClaudexBar's own record of those readings. It starts over when a window resets or you switch accounts, and stays quiet while usage is under 10 % or barely moving.
 
 These formats are undocumented and change between versions, so every parser is lenient: an unknown value shows as "unknown" instead of breaking the island.
 
@@ -215,16 +230,18 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 
 ## Your data
 
-- **Nothing leaves your machine except two usage requests,** one to Anthropic and one to OpenAI, each made with that tool's own login. Both can be turned off in Settings.
-- **No telemetry,** no analytics, no update checks, no account.
+- **Only three kinds of request leave your machine:** a usage request to Anthropic, one to OpenAI, each made with that tool's own login, and a daily check on GitHub for a new version, which sends nothing but ClaudexBar's name and version. Each can be turned off in Settings.
+- **No telemetry,** no analytics, no account.
 - **Tokens are read when needed and kept only in memory.** They are never written to disk, logged, refreshed, or sent anywhere but the service they belong to.
 - **Your projects are never opened.** Project names come from the session's folder path; nothing inside your repositories is read.
-- **ClaudexBar writes only its own settings:** `~/Library/Preferences/dev.claudexbar.ClaudexBar.plist` on macOS, `%APPDATA%\ClaudexBar\settings.json` on Windows, plus a login item if you turn on Launch at login.
+- **ClaudexBar writes only its own files:** its settings (`~/Library/Preferences/dev.claudexbar.ClaudexBar.plist` on macOS, `%APPDATA%\ClaudexBar\settings.json` on Windows), recent usage readings for the forecast (`usage-history.json` in `~/Library/Application Support/ClaudexBar` or `%APPDATA%\ClaudexBar`: percentages and times, nothing else about you), and a login item if you turn on Launch at login.
 
 ## Known limitations
 
 - **Codex approvals aren't detected.** Codex doesn't record approval prompts anywhere ClaudexBar can read them, so a Codex session waiting for an approval still shows green. Codex questions are detected and turn the lamp red.
 - **Claude reset times can be approximate.** When Claude Code's saved login has expired, the numbers come from the Claude app's saved history, which has no reset times. ClaudexBar then estimates the reset from that history and marks it `≈`, or leaves it out.
+- **A forecast is an estimate.** It assumes you keep going at the recent pace, so it moves when your pace does.
+- **Some context settings can't be seen.** ClaudexBar reads the auto-compact window from your own Claude Code settings. A size set in a project's settings, in a shell variable or with `--autocompact` isn't visible to it, so that session's meter can be off. The meter is empty right after a compaction, until the next reply.
 - **The formats can change.** Claude Code and Codex may change their files in any release. The parsers are lenient, but a big change can leave something "unknown" until ClaudexBar catches up.
 - **Unsigned builds.** The Mac app isn't notarized and the Windows exe isn't code-signed, hence the first-launch warnings.
 - **The Windows version is the newer one.** It shares the Mac version's logic and tests but has seen less real-world use, so please report anything that looks off.

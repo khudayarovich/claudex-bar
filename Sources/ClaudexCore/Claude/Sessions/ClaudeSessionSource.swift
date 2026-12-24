@@ -25,6 +25,8 @@ public actor ClaudeSessionSource {
     private var dirtySessions: Set<String> = []
     private var lastEmitted: ProviderSessions?
     private var started = false
+    private var contextSettings = ClaudeContextSettings()
+    private var settingsStats: [FileStat?]?
 
     struct TranscriptTracker {
         var path: String
@@ -157,6 +159,8 @@ public actor ClaudeSessionSource {
             }
         }
 
+        readSettings()
+
         var sessions: [AgentSession] = []
         var liveSessionIDs = Set<String>()
         var watchedPIDs = Set<Int32>()
@@ -169,7 +173,7 @@ public actor ClaudeSessionSource {
             updateTracker(sessionID: sid, cwd: entry.cwd, now: now)
             let tracker = trackers[sid]
             let derived = ClaudeStateDeriver.derive(entry, transcript: tracker?.state, registryModified: item.modified, now: now)
-            sessions.append(AgentSession(
+            var session = AgentSession(
                 id: "claude:\(sid)#\(pid)",
                 provider: .claude,
                 state: derived.state,
@@ -183,7 +187,11 @@ public actor ClaudeSessionSource {
                 appBundleID: entry.origin == .desktop ? Provider.claude.desktopBundleID : nil,
                 lastEventAt: tracker?.state.lastRecordAt,
                 confidence: derived.confidence
-            ))
+            )
+            if let state = tracker?.state, let tokens = state.contextTokens, let model = state.model {
+                session.context = contextSettings.usage(tokens: tokens, model: model, version: entry.version)
+            }
+            sessions.append(session)
         }
         for sid in trackers.keys where !liveSessionIDs.contains(sid) { trackers[sid] = nil }
         for sid in locateAttempts.keys where !liveSessionIDs.contains(sid) { locateAttempts[sid] = nil }
@@ -197,6 +205,13 @@ public actor ClaudeSessionSource {
             lastEmitted = batch
             continuation.yield(batch)
         }
+    }
+
+    private func readSettings() {
+        let stats = paths.settingsFiles.map(fs.stat)
+        guard stats != settingsStats else { return }
+        settingsStats = stats
+        contextSettings = ClaudeContextSettings(files: paths.settingsFiles.compactMap { fs.readAll($0, maxBytes: 4 << 20) })
     }
 
     private func updateTracker(sessionID sid: String, cwd: String?, now: Date) {
@@ -222,12 +237,16 @@ public actor ClaudeSessionSource {
 
     private func bootstrap(path: String) -> TranscriptTracker? {
         let box = RecordBox()
+        // Back to the start of the turn, and to the last reply for the size of the context.
+        var sawTurnStart = false, sawContext = false
         guard let result = BackwardScanner.scan(
             fs, path: path, budget: 4 << 20, maxLineBytes: ClaudeRecordDecoder.maxLineBytes,
             stop: { line in
                 let record = ClaudeRecordDecoder.decode(line)
                 box.records.append(record)
-                return record.isTurnStart
+                sawTurnStart = sawTurnStart || record.isTurnStart
+                sawContext = sawContext || record.settlesContext
+                return sawTurnStart && sawContext
             }
         ) else { return nil }
         var state = ClaudeTranscriptState()

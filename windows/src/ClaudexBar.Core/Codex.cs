@@ -101,7 +101,7 @@ public abstract record CodexRecord
     public sealed record Activity(string Text, DateTimeOffset? At) : CodexRecord;
     public sealed record Reasoning(DateTimeOffset? At) : CodexRecord;
     public sealed record AgentMessage(DateTimeOffset? At) : CodexRecord;
-    public sealed record TokenCount(CodexRateLimits? Limits, DateTimeOffset? At) : CodexRecord;
+    public sealed record TokenCount(CodexRateLimits? Limits, DateTimeOffset? At, ContextUsage? Context = null) : CodexRecord;
     public sealed record TurnContext(string? Cwd, string? ApprovalPolicy, DateTimeOffset? At) : CodexRecord;
     public sealed record SessionMeta(CodexSessionMeta Meta, DateTimeOffset? At) : CodexRecord;
     public sealed record LegacyError(string? Message, DateTimeOffset? At) : CodexRecord;
@@ -187,7 +187,7 @@ public static class CodexRecordDecoder
                         return new CodexRecord.TurnAborted(p2.Str("turn_id"),
                             p2.Num("completed_at") is { } c2 ? TimeParsing.Epoch(c2) : at, p2.Str("reason"));
                     case "token_count":
-                        return new CodexRecord.TokenCount(RateLimits(p2.Get("rate_limits")), at);
+                        return new CodexRecord.TokenCount(RateLimits(p2.Get("rate_limits")), at, Context(p2.Get("info")));
                     case "error":   // "stream_error" only announces a retry
                         return new CodexRecord.LegacyError(p2.Str("message") is { } m ? TextSanitizer.OneLine(m, 90) : null, at);
                 }
@@ -213,6 +213,10 @@ public static class CodexRecordDecoder
         }
         return new CodexRecord.Other(at);
     }
+
+    private static ContextUsage? Context(JsonNode? info) =>
+        info.Get("last_token_usage").Num("total_tokens") is { } tokens and >= 0 and < 1e9 && info.Num("model_context_window") is { } window and >= 0 and < 1e9
+            ? ContextUsage.ForCodex((int)tokens, (int)window) : null;
 
     public static CodexTurnError? TurnError(JsonNode? v)
     {
@@ -372,6 +376,7 @@ public sealed class CodexThreadState
     public string? Cwd { get; private set; }
     public CodexRateLimits? RateLimits { get; private set; }
     public DateTimeOffset? RateLimitsAt { get; private set; }
+    public ContextUsage? Context { get; private set; }
 
     public void StartActive(DateTimeOffset? since)
     {
@@ -413,8 +418,9 @@ public sealed class CodexThreadState
             case CodexRecord.AgentMessage:
                 if (Pending.Count == 0) Activity = "Responding…";
                 break;
-            case CodexRecord.TokenCount { Limits: { } limits } t when limits.Replaces(RateLimits):
-                RateLimits = limits; RateLimitsAt = t.At;
+            case CodexRecord.TokenCount t:
+                Context = t.Context ?? Context;
+                if (t.Limits is { } limits && limits.Replaces(RateLimits)) (RateLimits, RateLimitsAt) = (limits, t.At);
                 break;
             case CodexRecord.TurnContext ctx:
                 if (ctx.ApprovalPolicy is not null) ApprovalPolicy = ctx.ApprovalPolicy;
@@ -603,11 +609,15 @@ public static class CodexRolloutScanner
     public static (CodexThreadState State, BackwardScanner.Result Result)? Bootstrap(string path, int budget = 8 << 20)
     {
         var records = new List<CodexRecord>();
+        // Back to the start of the turn, and to the last reading of the context size.
+        bool sawTurnStart = false, sawContext = false;
         var result = BackwardScanner.Scan(path, budget, CodexRecordDecoder.MaxLineBytes, line =>
         {
             var r = CodexRecordDecoder.Decode(line);
             records.Add(r);
-            return r is CodexRecord.TaskStarted;
+            sawTurnStart |= r is CodexRecord.TaskStarted;
+            sawContext |= r is CodexRecord.TokenCount { Context: not null };
+            return sawTurnStart && sawContext;
         });
         if (result is null) return null;
         records.Reverse();

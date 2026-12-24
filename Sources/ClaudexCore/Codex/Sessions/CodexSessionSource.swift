@@ -218,7 +218,7 @@ public actor CodexSessionSource {
             let origin = CodexStateDeriver.origin(meta: state.meta, ownerAppPath: appPath)
             let cwd = info?.cwd ?? state.metaCwd
             let title = info?.title ?? cwd.map(Paths.basename) ?? "Codex thread"
-            sessions.append(AgentSession(
+            var session = AgentSession(
                 id: "codex:\(id)",
                 provider: .codex,
                 state: derived.state,
@@ -232,7 +232,9 @@ public actor CodexSessionSource {
                 appBundleID: origin == .desktop ? Provider.codex.desktopBundleID : nil,
                 lastEventAt: state.lastEventAt,
                 confidence: derived.confidence
-            ))
+            )
+            session.context = state.context
+            sessions.append(session)
         }
         for id in trackers.keys where loaded[id] == nil { trackers[id] = nil }
         dirtyThreads.removeAll()

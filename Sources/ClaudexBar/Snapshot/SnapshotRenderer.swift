@@ -13,6 +13,7 @@ enum SnapshotRenderer {
         var metrics: IslandMetrics = .regular
         var virtualNotch = false
         var peek: PeekEvent?
+        var update: AppVersion?
     }
 
     static func run(to dir: String) {
@@ -26,6 +27,8 @@ enum SnapshotRenderer {
                                   detail: "usage is high · resets in 1h 12m", sessionID: nil, createdAt: now)
         let peekCodexUsage = PeekEvent(key: "x", kind: .usage, provider: .codex, lamp: .yellow, title: "Codex 5h: 20% left",
                                        detail: "usage is high · resets 14:05", sessionID: nil, createdAt: now)
+        let peekForecast = PeekEvent(key: "f", kind: .forecast, provider: .claude, lamp: .yellow,
+                                     title: "Claude 5h runs out around 15:40", detail: "at this pace", sessionID: nil, createdAt: now)
         let cases: [Case] = [
             Case(name: "collapsed-idle", scenario: "idle", mode: .collapsed),
             Case(name: "collapsed-single-green", scenario: "single-green", mode: .collapsed),
@@ -38,10 +41,12 @@ enum SnapshotRenderer {
             Case(name: "peek-done", scenario: "mixed", mode: .peek, peek: peekDone),
             Case(name: "peek-usage", scenario: "mixed", mode: .peek, peek: peekUsage),
             Case(name: "peek-usage-codex", scenario: "mixed", mode: .peek, peek: peekCodexUsage),
+            Case(name: "peek-forecast", scenario: "forecast", mode: .peek, peek: peekForecast),
             Case(name: "expanded-mixed", scenario: "mixed", mode: .expanded),
             Case(name: "expanded-all-lit", scenario: "all-lit", mode: .expanded),
             Case(name: "expanded-many", scenario: "many", mode: .expanded),
             Case(name: "expanded-limits", scenario: "limits", mode: .expanded),
+            Case(name: "expanded-forecast", scenario: "forecast", mode: .expanded, update: AppVersion("0.4.0")),
             Case(name: "expanded-extras", scenario: "extras", mode: .expanded),
             Case(name: "expanded-idle", scenario: "idle", mode: .expanded),
         ]
@@ -67,6 +72,7 @@ enum SnapshotRenderer {
         let vm = IslandViewModel()
         vm.apply(sessions: SessionSnapshot(generatedAt: now, sessions: DemoScenarios.sessions(c.scenario, now: now)), now: now)
         vm.apply(usage: DemoScenarios.usage(for: c.scenario, now: now), now: now)
+        vm.update = c.update
         let g = geometry(virtual: c.virtualNotch)
         let model = IslandModel(geometry: g, metrics: c.metrics)
         model.mode = c.mode

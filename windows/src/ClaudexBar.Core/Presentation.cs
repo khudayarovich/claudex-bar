@@ -62,6 +62,31 @@ public static class Formatters
 
     public static string Percent(double? v) => v is { } p ? $"{(int)Math.Round(p)}%" : "—";
 
+    /// <summary>"950", "152K", "1M", "1.2M".</summary>
+    public static string Tokens(int n)
+    {
+        if (n < 1000) return n.ToString(CultureInfo.InvariantCulture);
+        if (n < 999_500) return $"{(int)Math.Round(n / 1000.0, MidpointRounding.AwayFromZero)}K";
+        return (Math.Round(n / 100_000.0, MidpointRounding.AwayFromZero) / 10).ToString("0.#", CultureInfo.InvariantCulture) + "M";
+    }
+
+    /// <summary>"38% context" for Claude; "72% context left" for Codex.</summary>
+    public static string Context(ContextUsage c, Provider p) => p.ShowsRemainingUsage()
+        ? $"{(int)Math.Round(100 - c.UsedPercent, MidpointRounding.AwayFromZero)}% context left"
+        : $"{(int)Math.Round(c.UsedPercent, MidpointRounding.AwayFromZero)}% context";
+
+    /// <summary>"5h runs out around 15:40 at this pace".</summary>
+    public static string? Forecast(UsageWindow w, DateTimeOffset now, ClockStyle? clock = null) =>
+        w.Forecast is { } f ? $"{w.Label} runs out around {(clock ?? ClockStyle.System).Text(f.RunsOutAt, now)} at this pace" : null;
+
+    /// <summary>The same for a narrow column: a time on another day leaves no room for "at this pace".</summary>
+    public static string? ShortForecast(UsageWindow w, DateTimeOffset now, ClockStyle? clock = null)
+    {
+        clock ??= ClockStyle.System;
+        if (w.Forecast is not { } f) return null;
+        return clock.IsSameDay(f.RunsOutAt, now) ? Forecast(w, now, clock) : $"{w.Label} runs out around {clock.Text(f.RunsOutAt, now)}";
+    }
+
     // MARK: Per provider
 
     /// <summary>"32%" for Claude; "68% left" for Codex.</summary>
@@ -97,8 +122,11 @@ public sealed record ClockStyle(TimeZoneInfo Zone, bool Uses24Hour)
     {
         var d = TimeZoneInfo.ConvertTime(date, Zone);
         var time = d.ToString(Uses24Hour ? "HH:mm" : "h:mm tt", CultureInfo.InvariantCulture);
-        return d.Date == TimeZoneInfo.ConvertTime(now, Zone).Date ? time : $"{time} on {d.ToString("d MMM", CultureInfo.InvariantCulture)}";
+        return IsSameDay(date, now) ? time : $"{time} on {d.ToString("d MMM", CultureInfo.InvariantCulture)}";
     }
+
+    public bool IsSameDay(DateTimeOffset a, DateTimeOffset b) =>
+        TimeZoneInfo.ConvertTime(a, Zone).Date == TimeZoneInfo.ConvertTime(b, Zone).Date;
 
     /// <summary>The app runs without culture data, so the user's time format comes from the registry.</summary>
     private static bool SystemUses24Hour()
@@ -113,17 +141,17 @@ public sealed record ClockStyle(TimeZoneInfo Zone, bool Uses24Hour)
     }
 }
 
-public enum PeekKind { Attention = 3, Usage = 2, Finished = 1 }
+public enum PeekKind { Attention, Usage, Forecast, Finished }
 
 public sealed record PeekEvent(string Key, PeekKind Kind, Provider Provider, LampColor Lamp, string Title, string Detail,
     string? SessionId, DateTimeOffset CreatedAt)
 {
     public Guid Id { get; init; } = Guid.NewGuid();
-    public int Priority => (int)Kind;
+    public int Priority => Kind switch { PeekKind.Attention => 3, PeekKind.Finished => 1, _ => 2 };
     public TimeSpan Duration => Kind switch
     {
         PeekKind.Attention => TimeSpan.FromSeconds(5),
-        PeekKind.Usage => TimeSpan.FromSeconds(4),
+        PeekKind.Usage or PeekKind.Forecast => TimeSpan.FromSeconds(4),
         _ => TimeSpan.FromSeconds(3),
     };
 }
@@ -137,6 +165,8 @@ public sealed class PeekEventDetector
     /// <summary>Highest threshold already announced per window (0 = none).</summary>
     private readonly Dictionary<string, double> _announced = [];
     private static readonly double[] Thresholds = [80, 100];
+    /// <summary>Per window: the reset its early-limit warning belongs to, and the reading that first called for one.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _warned = [], _warningSince = [];
 
     /// <summary><paramref name="reporting"/> lists the providers whose first scan is done; null means every
     /// provider with sessions.</summary>
@@ -179,6 +209,7 @@ public sealed class PeekEventDetector
                 if (w.IsExtra || w.UsedPercent is not { } v) continue;
                 var key = $"{p}:{w.Id}";
                 double crossed = Thresholds.LastOrDefault(t => v >= t);
+                if (ForecastWarning(w, key, p, v, now) is { } warning) events.Add(warning);
                 if (!_announced.TryGetValue(key, out var before)) _announced[key] = crossed;
                 else if (crossed > before)
                 {
@@ -193,6 +224,33 @@ public sealed class PeekEventDetector
                 else if (v < before - 5) _announced[key] = crossed;
             }
         return events;
+    }
+
+    /// <summary>Once per window, when two readings in a row say the limit comes before the reset. Not at
+    /// launch, not early in a window, and not after the 80 % alert, which says the same.</summary>
+    private PeekEvent? ForecastWarning(UsageWindow w, string key, Provider p, double used, DateTimeOffset now)
+    {
+        if (w is not { Forecast: { BeforeReset: true } f, ResetsAt: { } reset } || f.RunsOutAt <= now || used < 25 || used >= Thresholds[0])
+        {
+            _warningSince.Remove(key);
+            return null;
+        }
+        if (_warned.TryGetValue(key, out var known) && (known - reset).Duration() < (w.WindowDuration ?? TimeSpan.Zero) * 0.1) return null;
+        if (!_announced.ContainsKey(key))
+        {
+            _warned[key] = reset;
+            return null;
+        }
+        if (!_warningSince.TryGetValue(key, out var first))
+        {
+            _warningSince[key] = w.FetchedAt;
+            return null;
+        }
+        if (w.FetchedAt - first < TimeSpan.FromMinutes(2)) return null;
+        _warned[key] = reset;
+        _warningSince.Remove(key);
+        return new PeekEvent($"forecast:{key}", PeekKind.Forecast, p, LampColor.Yellow,
+            $"{p.DisplayName()} {w.Label} runs out around {ClockStyle.System.Text(f.RunsOutAt, now)}", "at this pace", null, now);
     }
 }
 

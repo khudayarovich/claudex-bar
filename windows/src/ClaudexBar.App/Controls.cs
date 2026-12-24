@@ -288,10 +288,8 @@ internal sealed class Glyph : Control
         if (HasRing)
         {
             double r = outer - 1;
-            // A ring that drains is empty at the limit; the red track still says so.
-            bool atLimit = Level == UsageLevel.Critical;
-            ctx.DrawEllipse(null, new Pen(atLimit ? new SolidColorBrush(Palette.Usage(Level), 0.45) : Palette.Track, 1.75), c, r, r);
-            if (Fraction > 0 || (Fraction == 0 && !atLimit))
+            ctx.DrawEllipse(null, new Pen(Palette.Track, 1.75), c, r, r);
+            if (Fraction >= 0)
             {
                 var pen = new Pen(new SolidColorBrush(Palette.Usage(Level)), 1.75, lineCap: PenLineCap.Round);
                 double f = Math.Clamp(Fraction, 0.02, 1);
@@ -378,9 +376,7 @@ internal sealed class UsageBar : Panel
     {
         _fraction = fraction ?? -1;
         _fill.Background = new SolidColorBrush(Palette.Usage(level));
-        bool atLimit = level == UsageLevel.Critical;
-        _track.Background = atLimit ? new SolidColorBrush(Palette.Usage(level), 0.35) : Palette.Track;
-        _fill.IsVisible = fraction > 0 || (fraction is not null && !atLimit);
+        _fill.IsVisible = fraction is not null;
         InvalidateArrange();
     }
 
@@ -419,5 +415,7 @@ internal static class Icons
     public static Geometry Refresh => Geometry.Parse("M 13 8 A 5 5 0 1 1 11.5 4.5 M 11.8 1.6 L 11.8 4.8 L 8.6 4.8");
     public static Geometry Pin => Geometry.Parse("M 6 2 L 10 2 L 10 6.5 L 12 9 L 4 9 L 6 6.5 Z M 8 9 L 8 14");
     public static Geometry Settings => Gear();
+    public static Geometry Hourglass => Geometry.Parse("M 1 1 L 8 1 M 1 9 L 8 9 M 2 1 L 2 2.6 L 4.5 5 L 7 2.6 L 7 1 M 2 9 L 2 7.4 L 4.5 5 L 7 7.4 L 7 9");
+    public static Geometry Download => Geometry.Parse("M 5.5 1 L 5.5 7 M 3 4.8 L 5.5 7.2 L 8 4.8 M 1.5 9.6 L 9.5 9.6");
     public static Geometry Power => Geometry.Parse("M 8 2 L 8 8 M 4.7 4.3 A 5 5 0 1 0 11.3 4.3");
 }

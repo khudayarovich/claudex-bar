@@ -467,9 +467,10 @@ public actor ClaudeUsageProvider {
         } else {
             status = .ok
         }
-        let usage = ProviderUsage(provider: .claude, plan: credentialPlan ?? accountPlan, windows: windows,
+        var usage = ProviderUsage(provider: .claude, plan: credentialPlan ?? accountPlan, windows: windows,
                                   limitReached: windows.contains { ($0.usedPercent ?? 0) >= 100 },
                                   status: status, lastSuccessAt: newest)
+        usage.accountTag = UsageHistory.accountTag(organization)
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)

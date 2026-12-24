@@ -308,7 +308,8 @@ public class CodexTests
     {
         using var dir = new TempDir();
         var path = dir.Write("rollout-2026-09-19T11-07-54-00000000-0000-4000-8000-00000000000c.jsonl",
-            Fx.Text("codex/rollouts/orphan-then-new-start.jsonl"));
+            Fx.Text("codex/rollouts/orphan-then-new-start.jsonl")
+            + """{"timestamp":"2026-09-19T06:06:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":60000},"model_context_window":258400}}}""" + "\n");
         var (state, result) = CodexRolloutScanner.Bootstrap(path)!.Value;
         Assert.True(result.ReachedStop);
         Assert.True(state.IsActive);
@@ -504,7 +505,7 @@ public class SourceIntegrationTests
         Assert.Empty(last!.Sessions);
     }
 
-    private sealed class FakeInspector : IProcessInspector
+    internal sealed class FakeInspector : IProcessInspector
     {
         public HashSet<int> Alive { get; set; } = [];
         public Dictionary<int, DateTimeOffset> Starts { get; } = [];

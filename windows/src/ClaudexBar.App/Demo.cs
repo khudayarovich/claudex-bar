@@ -6,9 +6,14 @@ namespace ClaudexBar.App;
 internal static class DemoScenarios
 {
     public static AgentSession Session(string id, Provider p, SessionState state, string title, string activity, double agoSeconds,
-        DateTimeOffset now, SessionOrigin? origin = null) =>
+        DateTimeOffset now, SessionOrigin? origin = null, double? context = null) =>
         new($"{p}:demo-{id}", p, state, now.AddSeconds(-agoSeconds), activity, title, title, null, origin ?? SessionOrigin.Desktop, null,
-            null, now, Confidence.Reported);
+            null, now, Confidence.Reported)
+        {
+            Context = context is { } used ? new ContextUsage((int)(ContextWindow(p) * used / 100), ContextWindow(p), used) : null,
+        };
+
+    private static int ContextWindow(Provider p) => p == Provider.Claude ? 400_000 : 258_400;
 
     private static UsageWindow W(Provider p, double minutes, double pct, TimeSpan? resetIn, DateTimeOffset now) =>
         new($"{p}.{(int)minutes}", WindowLabeler.Kind(minutes), WindowLabeler.Label(minutes), pct, resetIn is { } r ? now + r : null,
@@ -18,9 +23,20 @@ internal static class DemoScenarios
     {
         "limits" => Usage(now, claude5h: 100, claudeWeek: 86, codex5h: 100, codexWeek: 97),
         "all-lit" => Usage(now, claude5h: 64, claudeWeek: 81, codexWeek: 44),
+        "forecast" => Forecasts(now),
         "extras" => Extras(now),
         _ => Usage(now),
     };
+
+    private static UsageSnapshot Forecasts(DateTimeOffset now)
+    {
+        var u = Usage(now, claude5h: 62, codexWeek: 71);
+        static ProviderUsage With(ProviderUsage p, int window, DateTimeOffset runsOutAt) => p with
+        {
+            Windows = p.Windows.Select((w, i) => i == window ? w with { Forecast = new UsageForecast(runsOutAt, true) } : w).ToList(),
+        };
+        return u with { Claude = With(u.Claude, 0, now.AddMinutes(65)), Codex = With(u.Codex, 1, now.AddHours(30)) };
+    }
 
     /// <summary>Every kind of usage row: scoped Claude windows, Codex credits, a spend limit and a model's own limit.</summary>
     private static UsageSnapshot Extras(DateTimeOffset now)
@@ -56,13 +72,13 @@ internal static class DemoScenarios
     public static List<AgentSession> Sessions(string name, DateTimeOffset now) => name switch
     {
         "single-green" => [Session("a", Provider.Claude, SessionState.Working, "claudex-bar", "Running Bash: dotnet build", 95, now)],
-        "mixed" =>
+        "mixed" or "forecast" =>
         [
-            Session("a", Provider.Claude, SessionState.Working, "claudex-bar", "Editing IslandWindow.cs", 312, now),
+            Session("a", Provider.Claude, SessionState.Working, "claudex-bar", "Editing IslandWindow.cs", 312, now, context: 86),
             Session("b", Provider.Claude, SessionState.Attention(AttentionReason.Approval("Bash", "rm -rf bin")), "api-server",
-                "Needs approval · Bash: rm -rf bin", 42, now, SessionOrigin.Terminal),
-            Session("c", Provider.Codex, SessionState.WaitingForUser, "report-agent", "Waiting for you", 380, now),
-            Session("d", Provider.Codex, SessionState.WaitingForUser, "docs-site", "Waiting for you", 3 * 3600, now),
+                "Needs approval · Bash: rm -rf bin", 42, now, SessionOrigin.Terminal, 38),
+            Session("c", Provider.Codex, SessionState.WaitingForUser, "report-agent", "Waiting for you", 380, now, context: 28),
+            Session("d", Provider.Codex, SessionState.WaitingForUser, "docs-site", "Waiting for you", 3 * 3600, now, context: 7),
         ],
         "all-lit" =>
         [

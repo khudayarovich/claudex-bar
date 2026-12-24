@@ -22,6 +22,9 @@ internal static class SnapshotRenderer
                 new PeekEvent("a", PeekKind.Attention, Provider.Claude, LampColor.Red, "Claude · api-server", "needs approval — Bash", null, now)),
             ("peek-usage-codex", "mixed", IslandMode.Peek,
                 new PeekEvent("u", PeekKind.Usage, Provider.Codex, LampColor.Yellow, "Codex 5h: 20% left", "usage is high · resets 14:05", null, now)),
+            ("peek-forecast", "forecast", IslandMode.Peek,
+                new PeekEvent("f", PeekKind.Forecast, Provider.Claude, LampColor.Yellow, "Claude 5h runs out around 15:40", "at this pace", null, now)),
+            ("expanded-forecast", "forecast", IslandMode.Expanded, null),
             ("expanded-mixed", "mixed", IslandMode.Expanded, null),
             ("expanded-limits", "limits", IslandMode.Expanded, null),
             ("expanded-extras", "extras", IslandMode.Expanded, null),
@@ -33,7 +36,8 @@ internal static class SnapshotRenderer
             var vm = new IslandViewModel();
             vm.Apply(new SessionSnapshot(now, DemoScenarios.Sessions(c.Scenario, now)));
             vm.Apply(DemoScenarios.Usage(c.Scenario, now));
-            var window = new IslandWindow(vm, new AppSettings(), new IslandActions(_ => { }, () => { }, () => { }, () => { }),
+            if (c.Scenario == "forecast") vm.SetUpdate(new AppVersion(0, 4, 0));
+            var window = new IslandWindow(vm, new AppSettings(), new IslandActions(_ => { }, () => { }, () => { }, () => { }, () => { }),
                 reduceMotion: true, snapshot: true);
             if (c.Peek is { } p) window.Enqueue([p]);
             else if (c.Mode == IslandMode.Expanded) window.Present(IslandMode.Expanded, pinned: true);

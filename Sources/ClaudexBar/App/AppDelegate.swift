@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let options: LaunchOptions
     private let prefs = Preferences()
     private let vm = IslandViewModel()
+    private let updates = UpdateMonitor()
     private var feed: StatusFeed?
     private var engine: ClaudexEngine?
     private var demo: DemoDriver?
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activateSession: { [weak self] id in AppActivator.activate(self?.vm.session(id: id)) },
             openSettings: { [weak self] in self?.openSettings() },
             refresh: { [weak self] in self?.refreshNow() },
+            openUpdate: { [weak self] in self?.updates.openPage() },
             quit: { NSApp.terminate(nil) }
         )
         let coordinator = ScreenCoordinator(prefs: prefs, vm: vm, actions: actions, options: options)
@@ -62,9 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var config = EngineConfiguration()
             config.claudeUsageAPI = prefs.claudeUsageAPI
             config.codexUsageAPI = prefs.codexUsageAPI
+            config.history = .standard()
             let e = ClaudexEngine(configuration: config)
             engine = e
             feed = e
+            updates.onChange = { [weak self] in self?.vm.update = $0 }
+            updates.setEnabled(prefs.checkForUpdates)
         }
 
         coordinator.start()
@@ -86,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         tasks.forEach { $0.cancel() }
+        updates.stop()
         coordinator?.stop()
         if let feed { Task { await feed.stop() } }
     }
@@ -128,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.vm.tick()
                 self.coordinator?.applyPreferences()
                 if let engine = self.engine {
+                    self.updates.setEnabled(self.prefs.checkForUpdates)
                     let (c, x) = (self.prefs.claudeUsageAPI, self.prefs.codexUsageAPI)
                     Task { await engine.setUsageAPIs(claude: c, codex: x) }
                 }
@@ -148,12 +155,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - UI
 
     func openSettings() {
-        if settings == nil { settings = SettingsWindowController(prefs: prefs) }
+        if settings == nil { settings = SettingsWindowController(prefs: prefs, updates: updates) }
         settings?.show()
     }
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
+        if let version = updates.available {
+            menu.addItem(item("Get Version \(version)…", #selector(updateAction), ""))
+            menu.addItem(.separator())
+        }
         let pinned = coordinator?.primary?.model.pinned ?? false
         menu.addItem(item(pinned ? "Unpin Island" : "Pin Island Open", #selector(togglePinned), ""))
         menu.addItem(item("Refresh Now", #selector(refreshAction), "r"))
@@ -171,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePinned() { coordinator?.controllers.values.forEach { $0.togglePin() } }
     @objc private func refreshAction() { refreshNow() }
+    @objc private func updateAction() { updates.openPage() }
     @objc private func settingsAction() { openSettings() }
     @objc private func quitAction() { NSApp.terminate(nil) }
 
@@ -240,10 +252,10 @@ extension AppDelegate {
         func lamps(_ t: LampTriple) -> String { "R:\(t.red) Y:\(t.yellow) G:\(t.green)" }
         for s in [vm.claude, vm.codex] {
             let usage = s.usage.map { "\($0.label)=\($0.percentText)\($0.resetText.map { " " + $0 } ?? "")" }.joined(separator: ", ")
-            StdoutLog.line("DUMP \(s.provider.displayName) [\(lamps(s.lamps))] ring=\(s.ring.map { String(format: "%.2f", $0) } ?? "-") plan=\(s.plan ?? "-") usage=[\(usage)] note=\(s.usageNote ?? "-")")
+            StdoutLog.line("DUMP \(s.provider.displayName) [\(lamps(s.lamps))] ring=\(s.ring.map { String(format: "%.2f", $0) } ?? "-") forecast=\(s.forecast ?? "-") plan=\(s.plan ?? "-") usage=[\(usage)] note=\(s.usageNote ?? "-")")
         }
         for r in vm.rows {
-            StdoutLog.line("DUMP row \(r.provider.displayName) [\(lamps(r.lamps))] \(r.title) — \(r.activity) (\(r.badge))")
+            StdoutLog.line("DUMP row \(r.provider.displayName) [\(lamps(r.lamps))] \(r.title) — \(r.activity) (\(r.badge)) \(r.context?.text ?? "")")
         }
         if let p = coordinator?.primary { StdoutLog.json("DUMP geometry", p.readyInfo()) }
     }

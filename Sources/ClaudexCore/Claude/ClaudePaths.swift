@@ -34,6 +34,11 @@ public struct ClaudePaths: Sendable, Equatable {
     }
 
     public var sessionsDir: String { Paths.join(home, "sessions") }
+    /// Claude Code's settings, highest precedence first. Project settings are left out: reading
+    /// them could make macOS ask for access to the folder the project is in.
+    public var settingsFiles: [String] {
+        ["/Library/Application Support/ClaudeCode/managed-settings.json", Paths.join(home, "settings.json")]
+    }
     public var projectsDir: String { Paths.join(home, "projects") }
     public var planUsageHistory: String { Paths.join(desktopSupport, "plan-usage-history.json") }
 }

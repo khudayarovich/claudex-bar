@@ -76,7 +76,7 @@ public enum CodexRecord: Sendable, Equatable {
     case activity(String, at: Date?)
     case reasoning(at: Date?)
     case agentMessage(at: Date?)
-    case tokenCount(CodexRateLimits?, at: Date?)
+    case tokenCount(CodexRateLimits?, at: Date?, context: ContextUsage? = nil)
     case turnContext(cwd: String?, approvalPolicy: String?, at: Date?)
     case sessionMeta(CodexSessionMeta, at: Date?)
     case legacyError(message: String?, at: Date?)
@@ -86,7 +86,7 @@ public enum CodexRecord: Sendable, Equatable {
         switch self {
         case let .taskStarted(_, at), let .taskComplete(_, at, _), let .turnAborted(_, at, _),
              let .toolCall(_, _, at), let .toolOutput(_, at), let .activity(_, at), let .reasoning(at),
-             let .agentMessage(at), let .tokenCount(_, at), let .turnContext(_, _, at), let .sessionMeta(_, at),
+             let .agentMessage(at), let .tokenCount(_, at, _), let .turnContext(_, _, at), let .sessionMeta(_, at),
              let .legacyError(_, at), let .other(at):
             return at
         }
@@ -123,6 +123,7 @@ private struct RawPayload: Decodable {
     var error: JSONValue?
     var reason: String?
     var rateLimits: JSONValue?
+    var info: JSONValue?
     var name: String?
     var callID: String?
     var arguments: String?
@@ -139,7 +140,7 @@ private struct RawPayload: Decodable {
     var role: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, error, reason, name, arguments, input, namespace, action, cwd, id, originator, source, message, role
+        case type, info, error, reason, name, arguments, input, namespace, action, cwd, id, originator, source, message, role
         case turnID = "turn_id"
         case startedAt = "started_at"
         case completedAt = "completed_at"
@@ -158,6 +159,7 @@ private struct RawPayload: Decodable {
         error = c.lenient(JSONValue.self, .error)
         reason = c.lenient(String.self, .reason)
         rateLimits = c.lenient(JSONValue.self, .rateLimits)
+        info = c.lenient(JSONValue.self, .info)
         name = c.lenient(String.self, .name)
         callID = c.lenient(String.self, .callID)
         arguments = c.lenient(String.self, .arguments)
@@ -236,7 +238,7 @@ public enum CodexRecordDecoder {
             case "turn_aborted":
                 return .turnAborted(turnID: p.turnID, at: p.completedAt.flatMap(TimeParsing.epoch) ?? at, reason: p.reason)
             case "token_count":
-                return .tokenCount(rateLimits(p.rateLimits), at: at)
+                return .tokenCount(rateLimits(p.rateLimits), at: at, context: context(p.info))
             case "error":   // "stream_error" only announces a retry
                 return .legacyError(message: p.message.map { TextSanitizer.oneLine($0, maxLength: 90) }, at: at)
             default:
@@ -265,6 +267,12 @@ public enum CodexRecordDecoder {
         default:
             return .other(at: at)
         }
+    }
+
+    static func context(_ info: JSONValue?) -> ContextUsage? {
+        guard let tokens = info?["last_token_usage"]?["total_tokens"]?.double, let window = info?["model_context_window"]?.double,
+              (0..<1e9).contains(tokens), (0..<1e9).contains(window) else { return nil }
+        return .codex(tokens: Int(tokens), window: Int(window))
     }
 
     static func turnError(_ v: JSONValue?) -> CodexTurnError? {
@@ -351,6 +359,7 @@ public struct CodexThreadState: Sendable, Equatable {
     public var metaCwd: String?
     public var rateLimits: CodexRateLimits?
     public var rateLimitsAt: Date?
+    public var context: ContextUsage?
 
     public init() {}
 
@@ -385,7 +394,8 @@ public struct CodexThreadState: Sendable, Equatable {
             if pending.isEmpty { activity = "Thinking…" }
         case .agentMessage:
             if pending.isEmpty { activity = "Responding…" }
-        case let .tokenCount(limits, at):
+        case let .tokenCount(limits, at, context):
+            if let context { self.context = context }
             if let limits, limits.replaces(rateLimits) {
                 rateLimits = limits
                 rateLimitsAt = at

@@ -22,8 +22,7 @@ public class CodexDisplayTests
         Assert.Equal("32%", Formatters.Usage(Window(32), Provider.Claude));
         Assert.Equal("0% left", Formatters.Usage(Window(130), Provider.Codex));
         Assert.Equal("—", Formatters.Usage(Window(null), Provider.Codex));
-        Assert.Equal(0.68, Window(32).DisplayFraction(Provider.Codex));
-        Assert.Equal(0.32, Window(32).DisplayFraction(Provider.Claude));
+        Assert.Equal(0.32, Window(32).Fraction);   // rings and bars fill with usage on both sides
     }
 
     [Fact]

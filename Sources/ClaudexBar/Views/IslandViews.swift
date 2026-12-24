@@ -8,6 +8,7 @@ struct IslandActions {
     var collapse: () -> Void = {}
     var openSettings: () -> Void = {}
     var refresh: () -> Void = {}
+    var openUpdate: () -> Void = {}
     var quit: () -> Void = {}
 }
 
@@ -138,9 +139,8 @@ struct UsageBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                // A bar that drains is empty at the limit; the red track still says so.
-                Capsule().fill(level == .critical ? Theme.usage(level).opacity(0.35) : Theme.track)
-                if let fraction, fraction > 0 || level != .critical {
+                Capsule().fill(Theme.track)
+                if let fraction {
                     Capsule()
                         .fill(Theme.usage(level))
                         .frame(width: max(3, geo.size.width * fraction))
@@ -233,8 +233,42 @@ struct UsageCardView: View {
                 .lineLimit(1)
                 .frame(height: metrics.usageRowHeight)
             }
+            if let forecast = summary.forecast {
+                HStack(spacing: 5) {
+                    Image(systemName: "hourglass").font(.system(size: 8.5, weight: .semibold))
+                    Text(forecast).font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(Theme.usage(.high))
+                .lineLimit(1)
+                .frame(height: metrics.usageRowHeight, alignment: .leading)
+                .help(summary.forecastHelp ?? forecast)
+                .accessibilityElement(children: .combine)
+            }
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// How full a session's context is: a short bar over "38% context".
+struct ContextMeter: View {
+    let context: IslandViewModel.ContextModel
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.track)
+                Capsule().fill(context.isHigh ? Theme.usage(.high) : Color.white.opacity(0.45))
+                    .frame(width: max(3, 54 * context.fraction))
+            }
+            .frame(width: 54, height: 3)
+            .padding(.top, 5)
+            Text(context.text)
+                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                .foregroundStyle(context.isHigh ? Theme.usage(.high) : Theme.tertiaryText)
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .help(context.help)
     }
 }
 
@@ -259,6 +293,7 @@ struct SessionRowView: View {
                 }
                 .lineLimit(1)
                 Spacer(minLength: 8)
+                if let context = row.context { ContextMeter(context: context) }
                 VStack(alignment: .trailing, spacing: 2) {
                     TimelineView(.periodic(from: .now, by: 15)) { ctx in
                         Text(Formatters.elapsed(since: row.since, now: ctx.date))
@@ -269,6 +304,8 @@ struct SessionRowView: View {
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(Theme.tertiaryText)
                 }
+                .lineLimit(1)
+                .frame(minWidth: 54, alignment: .trailing)   // keeps the meters in one column
             }
             .padding(.horizontal, 10)
             .frame(height: height)
@@ -277,7 +314,8 @@ struct SessionRowView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel("\(row.provider.displayName) session \(row.title): \(row.activity)")
+        .accessibilityLabel("\(row.provider.displayName) session \(row.title): \(row.activity)"
+            + (row.context.map { ", \($0.text)" } ?? ""))
     }
 }
 
@@ -292,6 +330,18 @@ struct FooterView: View {
                 Text(Self.updatedText(vm.lastUpdate, now: ctx.date))
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.tertiaryText)
+            }
+            if let update = vm.update {
+                Button(action: actions.openUpdate) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill").font(.system(size: 10))
+                        Text("Version \(update.description) is available").font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(Color(nsColor: Theme.green))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open the download page on GitHub")
             }
             Spacer()
             footerButton("arrow.clockwise", "Refresh now", actions.refresh)

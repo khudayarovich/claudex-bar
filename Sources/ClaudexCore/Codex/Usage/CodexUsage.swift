@@ -451,6 +451,7 @@ public actor CodexUsageProvider {
     private var appServerFailures = 0
     private var appServerDisabledUntil: Date = .distantPast
     private var problem: String?
+    private var accountID: String?
     private var active = true
     private var loop: Task<Void, Never>?
     private var lastEmitted: ProviderUsage?
@@ -544,6 +545,7 @@ public actor CodexUsageProvider {
             case let .success(r) where r.status == 200:
                 if let obs = CodexUsageParser.parseWham(r.body, observedAt: clock()) {
                     observations[.codexWham] = obs
+                    accountID = auth.accountID
                     backoff.succeeded()
                     problem = nil
                     return
@@ -614,6 +616,7 @@ public actor CodexUsageProvider {
         var usage = ProviderUsage(provider: .codex, plan: merged.plan, windows: merged.windows,
                                   limitReached: merged.limitReached, status: status, lastSuccessAt: merged.newest)
         usage.notes = merged.notes
+        usage.accountTag = UsageHistory.accountTag(accountID)
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)

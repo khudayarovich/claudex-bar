@@ -3,14 +3,17 @@ import Foundation
 
 /// Scripted sessions and usage for demos, screenshots and visual verification.
 nonisolated enum DemoScenarios {
-    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "extras", "many"]
+    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "forecast", "extras", "many"]
 
     static func session(_ id: String, _ p: Provider, _ state: SessionState, _ title: String, _ activity: String,
-                        ago: TimeInterval, now: Date, origin: SessionOrigin = .desktop) -> AgentSession {
-        AgentSession(id: "\(p.rawValue):demo-\(id)", provider: p, state: state, stateSince: now.addingTimeInterval(-ago),
+                        ago: TimeInterval, now: Date, origin: SessionOrigin = .desktop, context: Double? = nil) -> AgentSession {
+        var s = AgentSession(id: "\(p.rawValue):demo-\(id)", provider: p, state: state, stateSince: now.addingTimeInterval(-ago),
                      activity: activity, title: title, project: title, cwd: "/Users/demo/Projects/\(title)",
                      origin: origin, pid: nil, appBundleID: origin == .desktop ? p.desktopBundleID : nil,
                      lastEventAt: now, confidence: .reported)
+        let window = p == .claude ? 400_000 : 258_400
+        s.context = context.map { ContextUsage(tokens: Int(Double(window) * $0 / 100), window: window, usedPercent: $0) }
+        return s
     }
 
     static func window(_ p: Provider, _ minutes: Double, _ percent: Double, resetIn: TimeInterval?, now: Date,
@@ -59,13 +62,13 @@ nonisolated enum DemoScenarios {
         switch name {
         case "single-green":
             return [session("a", .claude, .working, "claudex-bar", "Running Bash: swift build", ago: 95, now: now)]
-        case "mixed":
+        case "mixed", "forecast":
             return [
-                session("a", .claude, .working, "claudex-bar", "Editing IslandView.swift", ago: 312, now: now),
+                session("a", .claude, .working, "claudex-bar", "Editing IslandView.swift", ago: 312, now: now, context: 86),
                 session("b", .claude, .needsAttention(.approval(tool: "Bash", detail: "rm -rf .build")), "api-server",
-                        "Needs approval · Bash: rm -rf .build", ago: 42, now: now, origin: .terminal),
-                session("c", .codex, .waitingForUser, "report-agent", "Waiting for you", ago: 380, now: now),
-                session("d", .codex, .waitingForUser, "docs-site", "Waiting for you", ago: 3 * 3600, now: now),
+                        "Needs approval · Bash: rm -rf .build", ago: 42, now: now, origin: .terminal, context: 38),
+                session("c", .codex, .waitingForUser, "report-agent", "Waiting for you", ago: 380, now: now, context: 28),
+                session("d", .codex, .waitingForUser, "docs-site", "Waiting for you", ago: 3 * 3600, now: now, context: 7),
             ]
         case "all-lit":
             return [
@@ -108,6 +111,11 @@ nonisolated enum DemoScenarios {
         case "limits": return usage(claude5h: 100, claudeWeek: 86, codex5h: 100, codexWeek: 97, now: now)
         case "extras": return extras(now: now)
         case "all-lit": return usage(claude5h: 64, claudeWeek: 81, codexWeek: 44, now: now)
+        case "forecast":
+            var u = usage(claude5h: 62, codexWeek: 71, now: now)
+            u.claude.windows[0].forecast = UsageForecast(runsOutAt: now.addingTimeInterval(65 * 60), beforeReset: true)
+            u.codex.windows[1].forecast = UsageForecast(runsOutAt: now.addingTimeInterval(30 * 3600), beforeReset: true)
+            return u
         default: return usage(now: now)
         }
     }

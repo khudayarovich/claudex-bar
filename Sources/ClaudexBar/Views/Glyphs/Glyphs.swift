@@ -102,8 +102,8 @@ struct GlyphWithRing: View {
         ZStack {
             if showRing {
                 Circle()
-                    .stroke(level == .critical ? Theme.usage(level).opacity(0.45) : Theme.track, lineWidth: 1.75)
-                if let fraction, fraction > 0 || level != .critical {
+                    .stroke(Theme.track, lineWidth: 1.75)
+                if let fraction {
                     Circle()
                         .trim(from: 0, to: max(0.02, fraction))
                         .stroke(Theme.usage(level), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))

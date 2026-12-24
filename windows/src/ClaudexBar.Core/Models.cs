@@ -8,7 +8,7 @@ public static class ProviderInfo
 
     public static string DisplayName(this Provider p) => p == Provider.Claude ? "Claude" : "Codex";
 
-    /// <summary>Each side counts the way its own app does: Claude shows what's used, Codex what's left.</summary>
+    /// <summary>The numbers read the way each app writes them: what's used for Claude, what's left for Codex.</summary>
     public static bool ShowsRemainingUsage(this Provider p) => p == Provider.Codex;
 }
 
@@ -83,6 +83,9 @@ public sealed record AgentSession(
     DateTimeOffset? LastEventAt,
     Confidence Confidence)
 {
+    /// <summary>How full the context is; null until the session has a reply, or when it can't be known.</summary>
+    public ContextUsage? Context { get; init; }
+
     public bool IsFresh(DateTimeOffset now, TimeSpan window) =>
         State.Kind == StateKind.WaitingForUser && now - StateSince < window;
 }
@@ -147,20 +150,20 @@ public sealed record UsageWindow(
     public bool HasSliverLeft { get; init; }
     /// <summary>Applies only to one model or feature, so it never drives the ring or the pop-outs.</summary>
     public bool IsExtra { get; init; }
+    /// <summary>Where the window is heading at the current pace, once there are enough readings.</summary>
+    public UsageForecast? Forecast { get; init; }
 
     /// <summary>If the window has reset since the value was observed, report 0 %.</summary>
     public UsageWindow Resolved(DateTimeOffset now)
     {
         if (ResetsAt is { } r && r <= now && FetchedAt < r)
-            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetIsEstimate = false, Detail = null, HasSliverLeft = false };
+            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetIsEstimate = false, Detail = null, HasSliverLeft = false, Forecast = null };
         return this;
     }
 
+    /// <summary>Used fraction, 0…1. Rings and bars fill with it on both sides, so a longer line always means more used.</summary>
     public double? Fraction => UsedPercent is { } v ? Math.Clamp(v / 100, 0, 1) : null;
     public double? RemainingPercent => UsedPercent is { } v ? Math.Clamp(100 - v, 0, 100) : null;
-
-    /// <summary>What a ring or bar fills: the used part for Claude, the part that's left for Codex.</summary>
-    public double? DisplayFraction(Provider p) => p.ShowsRemainingUsage() ? RemainingPercent / 100 : Fraction;
 }
 
 /// <summary>A usage line without a percentage, such as Codex's credit balance.</summary>
@@ -185,13 +188,15 @@ public sealed record ProviderUsage(
     public static ProviderUsage Empty(Provider p) => new(p, null, [], false, UsageStatus.Loading, null);
 
     public IReadOnlyList<UsageNote> Notes { get; init; } = [];
+    /// <summary>Tells accounts apart without naming them, so one account's pace isn't applied to another.</summary>
+    public string? AccountTag { get; init; }
 
     public UsageWindow? MostConstrained =>
         Windows.Where(w => w is { UsedPercent: not null, IsExtra: false }).OrderByDescending(w => w.UsedPercent!.Value).FirstOrDefault();
 
     public bool SameAs(ProviderUsage? o) =>
         o is not null && o.Provider == Provider && o.Plan == Plan && o.LimitReached == LimitReached &&
-        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
+        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.AccountTag == AccountTag && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
 }
 
 public sealed record UsageSnapshot(ProviderUsage Claude, ProviderUsage Codex, DateTimeOffset GeneratedAt)

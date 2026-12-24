@@ -38,6 +38,7 @@ public enum ClaudeRecord: Sendable, Equatable {
     case assistant(AssistantPart)
     case apiRetry(RetryInfo)
     case title(kind: TitleKind, value: String)
+    case compacted(at: Date?)
     case sidechain
     case other(at: Date?)
 
@@ -51,6 +52,9 @@ public enum ClaudeRecord: Sendable, Equatable {
         public var isApiError: Bool
         public var errorCategory: String?
         public var errorText: String?
+        /// Tokens the request sent: the size of the context at this reply.
+        public var contextTokens: Int? = nil
+        public var model: String? = nil
     }
 
     public var timestamp: Date? {
@@ -59,7 +63,7 @@ public enum ClaudeRecord: Sendable, Equatable {
         case let .toolResults(_, at): return at
         case let .assistant(p): return p.at
         case let .apiRetry(r): return r.at
-        case let .other(at): return at
+        case let .compacted(at), let .other(at): return at
         case .title, .sidechain: return nil
         }
     }
@@ -68,6 +72,15 @@ public enum ClaudeRecord: Sendable, Equatable {
     public var isTurnStart: Bool {
         if case let .userPrompt(_, isInterrupt) = self { return !isInterrupt }
         return false
+    }
+
+    /// Says how large the context is (or that it was just compacted).
+    public var settlesContext: Bool {
+        switch self {
+        case let .assistant(p): return p.contextTokens != nil
+        case .compacted: return true
+        default: return false
+        }
     }
 }
 
@@ -120,9 +133,10 @@ private struct RawMessage: Decodable {
     var model: String?
     var stopReason: String?
     var content: RawContent?
+    var usage: RawUsage?
 
     enum CodingKeys: String, CodingKey {
-        case id, model, content
+        case id, model, content, usage
         case stopReason = "stop_reason"
     }
 
@@ -132,6 +146,23 @@ private struct RawMessage: Decodable {
         model = c.lenient(String.self, .model)
         stopReason = c.lenient(String.self, .stopReason)
         content = c.lenient(RawContent.self, .content)
+        usage = c.lenient(RawUsage.self, .usage)
+    }
+}
+
+private struct RawUsage: Decodable {
+    /// Everything the request sent, cached or not.
+    var input: Int
+
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case fresh = "input_tokens"
+        case cacheWrite = "cache_creation_input_tokens"
+        case cacheRead = "cache_read_input_tokens"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        input = CodingKeys.allCases.reduce(0) { $0 + min(max(c.lenient(Int.self, $1) ?? 0, 0), 1 << 30) }
     }
 }
 
@@ -223,8 +254,13 @@ public enum ClaudeRecordDecoder {
                 toolUses: tools,
                 isApiError: isError,
                 errorCategory: isError ? raw.error?.string : nil,
-                errorText: isError ? text.map { TextSanitizer.oneLine($0, maxLength: 90) } : nil
+                errorText: isError ? text.map { TextSanitizer.oneLine($0, maxLength: 90) } : nil,
+                contextTokens: isError ? nil : raw.message?.usage.flatMap { $0.input > 0 ? $0.input : nil },
+                model: raw.message?.model
             ))
+
+        case "system" where raw.subtype == "compact_boundary":
+            return .compacted(at: at)
 
         case "system" where raw.subtype == "api_error":
             let message = raw.error?["formatted"]?.string ?? raw.error?["message"]?.string ?? raw.error?.string
@@ -287,6 +323,9 @@ public struct ClaudeTranscriptState: Sendable, Equatable {
     public var lastRecordAt: Date?
     public var titles: [ClaudeRecord.TitleKind: String] = [:]
     public var sawTurnStart = false
+    public var contextTokens: Int?
+    public var model: String?
+    private var compactedAt: Date?
     private var resolved: [String] = []   // bounded FIFO of resolved tool ids
 
     public init() {}
@@ -327,6 +366,10 @@ public struct ClaudeTranscriptState: Sendable, Equatable {
                 } else if !p.toolUses.isEmpty {
                     lastMessageHasToolUse = true
                 }
+                if let tokens = p.contextTokens, let model = p.model, compactedAt == nil || (p.at ?? .distantPast) > compactedAt! {
+                    contextTokens = tokens
+                    self.model = model
+                }
             }
             for t in p.toolUses where !resolved.contains(t.id) {
                 pending[t.id] = t
@@ -336,6 +379,10 @@ public struct ClaudeTranscriptState: Sendable, Equatable {
             lastRetry = info
         case let .title(kind, value):
             titles[kind] = value
+        case let .compacted(at):
+            // The new size is known with the next reply; the logged one leaves out the instructions.
+            contextTokens = nil
+            compactedAt = at ?? compactedAt
         case .other:
             break
         }

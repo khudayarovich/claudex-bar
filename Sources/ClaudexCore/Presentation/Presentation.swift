@@ -79,6 +79,31 @@ public enum Formatters {
         return "\(Int(v.rounded()))%"
     }
 
+    /// "950", "152K", "1M", "1.2M".
+    public static func tokens(_ n: Int) -> String {
+        if n < 1000 { return "\(n)" }
+        if n < 999_500 { return "\(Int((Double(n) / 1000).rounded()))K" }
+        let m = (Double(n) / 100_000).rounded() / 10
+        return m == m.rounded() ? "\(Int(m))M" : "\(m)M"
+    }
+
+    /// "38% context" for Claude; "72% context left" for Codex.
+    public static func context(_ c: ContextUsage, _ provider: Provider) -> String {
+        provider.showsRemainingUsage ? "\(Int((100 - c.usedPercent).rounded()))% context left" : "\(Int(c.usedPercent.rounded()))% context"
+    }
+
+    /// "5h runs out around 15:40 at this pace".
+    public static func forecast(_ w: UsageWindow, now: Date, clock: ClockStyle = .system) -> String? {
+        w.forecast.map { "\(w.label) runs out around \(clock.text($0.runsOutAt, now: now)) at this pace" }
+    }
+
+    /// The same for a narrow column: a time on another day leaves no room for "at this pace".
+    public static func shortForecast(_ w: UsageWindow, now: Date, clock: ClockStyle = .system) -> String? {
+        guard let f = w.forecast else { return nil }
+        if clock.calendar.isDate(f.runsOutAt, inSameDayAs: now) { return forecast(w, now: now, clock: clock) }
+        return "\(w.label) runs out around \(clock.text(f.runsOutAt, now: now))"
+    }
+
     // MARK: Per provider
 
     /// "32%" for Claude; "68% left" for Codex.
@@ -146,12 +171,12 @@ public enum UsageLevel: Sendable, Equatable {
 
 public struct PeekEvent: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
-        case attention, usage, finished
+        case attention, usage, forecast, finished
 
         public var priority: Int {
             switch self {
             case .attention: return 3
-            case .usage: return 2
+            case .usage, .forecast: return 2
             case .finished: return 1
             }
         }
@@ -159,7 +184,7 @@ public struct PeekEvent: Sendable, Equatable, Identifiable {
         public var duration: TimeInterval {
             switch self {
             case .attention: return 5
-            case .usage: return 4
+            case .usage, .forecast: return 4
             case .finished: return 3
             }
         }
@@ -198,6 +223,9 @@ public struct PeekEventDetector: Sendable {
     private var reported: Set<Provider> = []
     /// Highest threshold already announced per window (0 = none).
     private var announced: [String: Double] = [:]
+    /// Per window: the reset its early-limit warning belongs to, and the reading that first called for one.
+    private var warned: [String: Date] = [:]
+    private var warningSince: [String: Date] = [:]
 
     public init() {}
 
@@ -249,6 +277,7 @@ public struct PeekEventDetector: Sendable {
                 guard let v = w.usedPercent else { continue }
                 let key = "\(provider.rawValue):\(w.id)"
                 let crossed = thresholds.last { v >= $0 } ?? 0
+                if let e = forecastWarning(w, key: key, provider: provider, used: v, now: now) { events.append(e) }
                 guard let before = announced[key] else {
                     announced[key] = crossed
                     continue
@@ -268,6 +297,33 @@ public struct PeekEventDetector: Sendable {
             }
         }
         return events
+    }
+}
+
+extension PeekEventDetector {
+    /// Once per window, when two readings in a row say the limit comes before the reset. Not at
+    /// launch, not early in a window, and not after the 80 % alert, which says the same.
+    private mutating func forecastWarning(_ w: UsageWindow, key: String, provider: Provider, used: Double, now: Date) -> PeekEvent? {
+        guard let f = w.forecast, f.beforeReset == true, let reset = w.resetsAt, f.runsOutAt > now,
+              used >= 25, used < (thresholds.first ?? 80) else {
+            warningSince[key] = nil
+            return nil
+        }
+        if let known = warned[key], abs(known.timeIntervalSince(reset)) < (w.windowDuration ?? 0) * 0.1 { return nil }
+        guard announced[key] != nil else {
+            warned[key] = reset
+            return nil
+        }
+        guard let first = warningSince[key] else {
+            warningSince[key] = w.fetchedAt
+            return nil
+        }
+        guard w.fetchedAt.timeIntervalSince(first) >= 120 else { return nil }
+        warned[key] = reset
+        warningSince[key] = nil
+        return PeekEvent(key: "forecast:\(key)", kind: .forecast, provider: provider, lamp: .yellow,
+                         title: "\(provider.displayName) \(w.label) runs out around \(ClockStyle.system.text(f.runsOutAt, now: now))",
+                         detail: "at this pace", sessionID: nil, createdAt: now)
     }
 }
 

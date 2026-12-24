@@ -16,13 +16,25 @@ internal sealed record ProviderSummary(
     IReadOnlyList<UsageRowModel> Usage,
     string? UsageNote)
 {
+    /// <summary>"5h runs out around 15:40 at this pace", when that may come before the reset.</summary>
+    public string? Forecast { get; init; }
+    public string? ForecastHelp { get; init; }
+    public int Lines => Math.Max(1, Usage.Count) + (Forecast is null ? 0 : 1);
+
     public bool SameAs(ProviderSummary? o) =>
         o is not null && o.Provider == Provider && o.Lamps == Lamps && o.Counts == Counts && o.Ring == Ring &&
-        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Usage.SequenceEqual(Usage);
+        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Forecast == Forecast && o.Usage.SequenceEqual(Usage);
+}
+
+internal sealed record ContextModel(string Text, double Fraction, bool IsHigh, string Help)
+{
+    public static ContextModel From(ContextUsage c, Provider p) => new(Formatters.Context(c, p), Math.Round(c.UsedPercent) / 100, c.UsedPercent >= 80,
+        $"{Formatters.Tokens(c.Tokens)} of {Formatters.Tokens(c.Window)} tokens in context"
+            + (c.Compacts ? " · Claude Code compacts it when it's nearly full" : ""));
 }
 
 internal sealed record SessionRowModel(string Id, Provider Provider, LampTriple Lamps, string Title, string Activity,
-    DateTimeOffset Since, string Badge, bool IsAttention);
+    DateTimeOffset Since, string Badge, bool IsAttention, ContextModel? Context);
 
 /// <summary>Display-ready state derived from the engine's snapshots.</summary>
 internal sealed class IslandViewModel
@@ -35,6 +47,8 @@ internal sealed class IslandViewModel
     public IReadOnlyList<SessionRowModel> Rows { get; private set; } = [];
     public int HiddenRows { get; private set; }
     public DateTimeOffset? LastUpdate { get; private set; }
+    /// <summary>A newer release of ClaudexBar.</summary>
+    public AppVersion? Update { get; private set; }
     public LampPolicy Policy { get; set; } = LampPolicy.Default;
 
     private SessionSnapshot _sessions = SessionSnapshot.Empty;
@@ -50,7 +64,7 @@ internal sealed class IslandViewModel
     public ProviderSummary Summary(Provider p) => p == Provider.Claude ? Claude : Codex;
     public AgentSession? Session(string id) => _byId.GetValueOrDefault(id);
 
-    public int UsageRowCount => Math.Min(MaxUsageRows, Math.Max(1, Math.Max(Claude.Usage.Count, Codex.Usage.Count)));
+    public int UsageRowCount => Math.Max(Claude.Lines, Codex.Lines);
 
     public void Apply(SessionSnapshot s)
     {
@@ -69,6 +83,12 @@ internal sealed class IslandViewModel
         if (events.Count > 0) Peek?.Invoke(events);
     }
 
+    public void SetUpdate(AppVersion? version)
+    {
+        Update = version;
+        Changed?.Invoke();
+    }
+
     public void Tick() => Recompute(DateTimeOffset.UtcNow);
 
     private void Recompute(DateTimeOffset now)
@@ -80,7 +100,7 @@ internal sealed class IslandViewModel
         var rows = ordered.Take(MaxRows).Select(s => new SessionRowModel(
             s.Id, s.Provider, LampTriple.Single(s.State, s.IsFresh(now, Policy.FreshWindow)),
             s.Title, s.Activity, s.StateSince, s.Origin.Badge,
-            s.State.Kind == StateKind.NeedsAttention)).ToList();
+            s.State.Kind == StateKind.NeedsAttention, s.Context is { } c ? ContextModel.From(c, s.Provider) : null)).ToList();
         var hidden = Math.Max(0, ordered.Count - rows.Count);
         var newest = new[] { _sessions.GeneratedAt, _usage.GeneratedAt }.Where(d => d != DateTimeOffset.MinValue).DefaultIfEmpty().Max();
         DateTimeOffset? lastUpdate = newest == default ? null : newest;
@@ -106,16 +126,27 @@ internal sealed class IslandViewModel
             UsageStatusKind.Unavailable => u.Status.Reason,
             _ => null,
         };
-        return new ProviderSummary(p, LampTriple.From(lamps), lamps, constrained?.DisplayFraction(p), Formatters.Level(constrained?.UsedPercent),
-            u.Plan, rows, note);
+        var soonest = SoonestForecast(u, now);
+        return new ProviderSummary(p, LampTriple.From(lamps), lamps, constrained?.Fraction, Formatters.Level(constrained?.UsedPercent),
+            u.Plan, rows, note)
+        {
+            Forecast = soonest is null ? null : Formatters.ShortForecast(soonest, now),
+            ForecastHelp = soonest is null ? null : Formatters.Forecast(soonest, now),
+        };
     }
+
+    /// <summary>The first limit that may run out before it resets. Old readings say nothing about the pace now.</summary>
+    private static UsageWindow? SoonestForecast(ProviderUsage u, DateTimeOffset now) =>
+        u.Status.Kind != UsageStatusKind.Ok || u.LimitReached ? null
+            : u.Windows.Where(w => w.Forecast is { } f && f.BeforeReset != false && f.RunsOutAt > now).MinBy(w => w.Forecast!.RunsOutAt);
 
     /// <summary>The plan's windows, then notes, then limits for single models: Codex's own order.</summary>
     private static IEnumerable<UsageRowModel> UsageRows(ProviderUsage u, Provider p, DateTimeOffset now)
     {
-        UsageRowModel Row(UsageWindow w) => new(w.Id, w.Label, Formatters.Usage(w, p), w.DisplayFraction(p), Formatters.Level(w.UsedPercent),
+        UsageRowModel Row(UsageWindow w) => new(w.Id, w.Label, Formatters.Usage(w, p), w.Fraction, Formatters.Level(w.UsedPercent),
             Formatters.ShortReset(w, p, now),
-            string.Join(" · ", new[] { w.Label, w.Detail, Formatters.Reset(w, p, now), $"from {w.Source.DisplayName()}" }.Where(t => t is not null)));
+            string.Join(" · ", new[] { w.Label, w.Detail, Formatters.Reset(w, p, now),
+                w.Forecast is { BeforeReset: false } ? "lasts until it resets at this pace" : null, $"from {w.Source.DisplayName()}" }.Where(t => t is not null)));
         static bool IsSpend(UsageWindow w) => w.Id == CodexUsageParser.SpendId;
         return u.Windows.Where(w => !w.IsExtra && !IsSpend(w)).Select(Row)
             .Concat(u.Notes.Select(n => new UsageRowModel(n.Id, n.Label, n.Value, null, UsageLevel.Normal, null, $"{n.Label} · {n.Value}", IsNote: true)))
