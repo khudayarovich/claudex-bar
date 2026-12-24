@@ -167,7 +167,6 @@ internal sealed class Lamp : Panel
     {
         LampMode.Off => 0,
         LampMode.Dim => 0.42,
-        LampMode.Breathing => 0.9,
         _ => 1,
     };
 
@@ -192,13 +191,16 @@ internal sealed class Lamp : Panel
             anim.IterationBehavior = AnimationIterationBehavior.Count;
             anim.IterationCount = 1;
         }
+        // Pulses only for a moment after a change, then stays lit. A pulse that never ends redraws the
+        // island all day, which costs battery.
         else if (mode == LampMode.Breathing)
         {
-            anim.InsertKeyFrame(0f, 0.72f);
+            anim.InsertKeyFrame(0f, 1f);
+            anim.InsertKeyFrame(0.5f, 0.72f);
             anim.InsertKeyFrame(1f, 1f);
-            anim.Duration = TimeSpan.FromSeconds(1.2);
-            anim.Direction = PlaybackDirection.Alternate;
-            anim.IterationBehavior = AnimationIterationBehavior.Forever;
+            anim.Duration = TimeSpan.FromSeconds(2.4);
+            anim.IterationBehavior = AnimationIterationBehavior.Count;
+            anim.IterationCount = 5;
         }
         else
         {
@@ -208,7 +210,8 @@ internal sealed class Lamp : Panel
             anim.InsertKeyFrame(0.86f, 0.22f);
             anim.InsertKeyFrame(1f, 1f);
             anim.Duration = TimeSpan.FromSeconds(1.0);
-            anim.IterationBehavior = AnimationIterationBehavior.Forever;
+            anim.IterationBehavior = AnimationIterationBehavior.Count;
+            anim.IterationCount = 20;
         }
         visual.StartAnimation("Opacity", anim);
     }
@@ -372,11 +375,14 @@ internal sealed class UsageBar : Panel
         Children.Add(_fill);
     }
 
-    public void Set(double? fraction, UsageLevel level)
+    public void Set(double? fraction, UsageLevel level, bool isOld = false)
     {
         _fraction = fraction ?? -1;
-        _fill.Background = new SolidColorBrush(Palette.Usage(level));
-        _fill.IsVisible = fraction is not null;
+        _fill.Background = isOld ? Palette.Tertiary : new SolidColorBrush(Palette.Usage(level));
+        // A bar that drains is empty at the limit; the red track still says so.
+        bool atLimit = level == UsageLevel.Critical;
+        _track.Background = atLimit ? new SolidColorBrush(Palette.Usage(level), 0.35) : Palette.Track;
+        _fill.IsVisible = fraction > 0 || (fraction is not null && !atLimit);
         InvalidateArrange();
     }
 

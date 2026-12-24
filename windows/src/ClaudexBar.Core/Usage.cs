@@ -177,7 +177,8 @@ public static class ClaudeUsageParser
                 WindowKindTag.Weekly => ResetEstimator.WeeklyReset(series, at),
                 _ => null,
             };
-            windows.Add(new UsageWindow(id, kind, label, v, estimate, dur, UsageSource.ClaudeDesktopCache, at, ResetIsEstimate: estimate is not null));
+            windows.Add(new UsageWindow(id, kind, label, v, estimate, dur, UsageSource.ClaudeDesktopCache, at, ResetIsEstimate: estimate is not null)
+                { ResetsBy = ResetEstimator.LatestReset(series, dur) });
         }
         return windows.Count == 0 ? null : new ClaudeUsageReading(windows, at, UsageSource.ClaudeDesktopCache);
     }
@@ -248,6 +249,18 @@ public static class ResetEstimator
         if (hi < lo || hi - lo > max) return null;
         var reset = lo + (hi - lo) / 2 + FiveHours;
         return reset > observedAt ? reset : null;
+    }
+
+    /// <summary>The latest moment the window seen in the last sample can reset: a full length after the first
+    /// sample that surely belongs to it. Null while nothing is used, since no window is running then.</summary>
+    public static DateTimeOffset? LatestReset(List<Sample> s, TimeSpan duration)
+    {
+        if (s.Count == 0 || s[^1].V <= 0) return null;
+        int k = s.Count - 1;
+        while (k > 0 && s[k - 1].V > 0 && s[k].V >= s[k - 1].V - 1) k--;
+        // The window began after sample k-1. If it can't have ended before the last sample, it's one window.
+        bool oneWindow = k > 0 && s[k - 1].T + duration >= s[^1].T;
+        return (oneWindow ? s[k].T : s[^1].T) + duration;
     }
 
     public static DateTimeOffset? WeeklyReset(List<Sample> s, DateTimeOffset observedAt, TimeSpan? maxUncertainty = null)

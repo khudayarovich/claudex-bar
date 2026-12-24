@@ -3,7 +3,7 @@ import Foundation
 
 /// Scripted sessions and usage for demos, screenshots and visual verification.
 nonisolated enum DemoScenarios {
-    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "forecast", "extras", "many"]
+    static let names = ["idle", "single-green", "mixed", "all-lit", "parked", "attention", "limits", "forecast", "old", "extras", "many"]
 
     static func session(_ id: String, _ p: Provider, _ state: SessionState, _ title: String, _ activity: String,
                         ago: TimeInterval, now: Date, origin: SessionOrigin = .desktop, context: Double? = nil) -> AgentSession {
@@ -62,7 +62,7 @@ nonisolated enum DemoScenarios {
         switch name {
         case "single-green":
             return [session("a", .claude, .working, "claudex-bar", "Running Bash: swift build", ago: 95, now: now)]
-        case "mixed", "forecast":
+        case "mixed", "forecast", "old":
             return [
                 session("a", .claude, .working, "claudex-bar", "Editing IslandView.swift", ago: 312, now: now, context: 86),
                 session("b", .claude, .needsAttention(.approval(tool: "Bash", detail: "rm -rf .build")), "api-server",
@@ -115,6 +115,18 @@ nonisolated enum DemoScenarios {
             var u = usage(claude5h: 62, codexWeek: 71, now: now)
             u.claude.windows[0].forecast = UsageForecast(runsOutAt: now.addingTimeInterval(65 * 60), beforeReset: true)
             u.codex.windows[1].forecast = UsageForecast(runsOutAt: now.addingTimeInterval(30 * 3600), beforeReset: true)
+            return u
+        case "old":
+            // Hours after the Claude app last saved its numbers: the 5h window has started over since.
+            var u = usage(claudeWeek: 17, now: now)
+            u.claude.windows = u.claude.windows.map { w in
+                var w = w
+                w.resetsAt = nil
+                w.isReset = w.kind == .session5h
+                return w.outdated()
+            }
+            u.claude.status = .stale(since: now.addingTimeInterval(-3 * 3600))
+            u.claude.hint = ClaudeUsageProvider.openClaudeApp
             return u
         default: return usage(now: now)
         }

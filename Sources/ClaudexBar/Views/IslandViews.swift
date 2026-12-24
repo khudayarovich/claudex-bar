@@ -135,14 +135,16 @@ struct PeekLineView: View {
 struct UsageBar: View {
     let fraction: Double?
     let level: UsageLevel
+    var isOld = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.track)
-                if let fraction {
+                // A bar that drains is empty at the limit; the red track still says so.
+                Capsule().fill(level == .critical ? Theme.usage(level).opacity(0.35) : Theme.track)
+                if let fraction, fraction > 0 || level != .critical {
                     Capsule()
-                        .fill(Theme.usage(level))
+                        .fill(isOld ? Theme.tertiaryText : Theme.usage(level))
                         .frame(width: max(3, geo.size.width * fraction))
                         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: fraction)
                 }
@@ -214,11 +216,11 @@ struct UsageCardView: View {
                     if row.isNote {
                         Spacer(minLength: 0)
                     } else {
-                        UsageBar(fraction: row.fraction, level: row.level).frame(minWidth: 28)
+                        UsageBar(fraction: row.fraction, level: row.level, isOld: row.isOld).frame(minWidth: 28)
                     }
                     Text(row.percentText)
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Theme.primaryText)
+                        .foregroundStyle(row.isOld ? Theme.tertiaryText : Theme.primaryText)
                         .contentTransition(.numericText())
                         .fixedSize()
                         .frame(minWidth: countsRemaining ? 51 : 34, alignment: .trailing)
@@ -242,6 +244,16 @@ struct UsageCardView: View {
                 .lineLimit(1)
                 .frame(height: metrics.usageRowHeight, alignment: .leading)
                 .help(summary.forecastHelp ?? forecast)
+                .accessibilityElement(children: .combine)
+            } else if let hint = summary.hint {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 8.5, weight: .semibold))
+                    Text(hint.text).font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .frame(height: metrics.usageRowHeight, alignment: .leading)
+                .help(hint.help)
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 0)

@@ -108,7 +108,7 @@ public enum Formatters {
 
     /// "32%" for Claude; "68% left" for Codex.
     public static func usage(_ w: UsageWindow, _ provider: Provider) -> String {
-        guard provider.showsRemainingUsage else { return percent(w.usedPercent) }
+        guard provider.showsRemainingUsage else { return percent(w.usedPercent) + (w.isAtLeast ? "+" : "") }
         guard let left = w.remainingPercent else { return "—" }
         return w.hasSliverLeft ? "<1% left" : "\(Int(left.rounded(.toNearestOrEven)))% left"
     }

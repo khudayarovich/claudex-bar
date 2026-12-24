@@ -4,7 +4,7 @@ namespace ClaudexBar.App;
 
 /// <summary>A note is a plain "label … value" line without a bar (Codex credits).</summary>
 internal sealed record UsageRowModel(string Id, string Label, string PercentText, double? Fraction, UsageLevel Level, string? ResetText,
-    string Help, bool IsNote = false);
+    string Help, bool IsNote = false, bool IsOld = false);
 
 internal sealed record ProviderSummary(
     Provider Provider,
@@ -19,11 +19,13 @@ internal sealed record ProviderSummary(
     /// <summary>"5h runs out around 15:40 at this pace", when that may come before the reset.</summary>
     public string? Forecast { get; init; }
     public string? ForecastHelp { get; init; }
-    public int Lines => Math.Max(1, Usage.Count) + (Forecast is null ? 0 : 1);
+    /// <summary>How to get current numbers, when these are old.</summary>
+    public UsageHint? Hint { get; init; }
+    public int Lines => Math.Max(1, Usage.Count) + (Forecast is null && Hint is null ? 0 : 1);
 
     public bool SameAs(ProviderSummary? o) =>
         o is not null && o.Provider == Provider && o.Lamps == Lamps && o.Counts == Counts && o.Ring == Ring &&
-        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Forecast == Forecast && o.Usage.SequenceEqual(Usage);
+        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Forecast == Forecast && o.Hint == Hint && o.Usage.SequenceEqual(Usage);
 }
 
 internal sealed record ContextModel(string Text, double Fraction, bool IsHigh, string Help)
@@ -132,6 +134,7 @@ internal sealed class IslandViewModel
         {
             Forecast = soonest is null ? null : Formatters.ShortForecast(soonest, now),
             ForecastHelp = soonest is null ? null : Formatters.Forecast(soonest, now),
+            Hint = soonest is null ? u.Hint : null,
         };
     }
 
@@ -143,10 +146,11 @@ internal sealed class IslandViewModel
     /// <summary>The plan's windows, then notes, then limits for single models: Codex's own order.</summary>
     private static IEnumerable<UsageRowModel> UsageRows(ProviderUsage u, Provider p, DateTimeOffset now)
     {
-        UsageRowModel Row(UsageWindow w) => new(w.Id, w.Label, Formatters.Usage(w, p), w.Fraction, Formatters.Level(w.UsedPercent),
+        UsageRowModel Row(UsageWindow w) => new(w.Id, w.Label, Formatters.Usage(w, p), w.BarFraction(p), Formatters.Level(w.UsedPercent),
             Formatters.ShortReset(w, p, now),
-            string.Join(" · ", new[] { w.Label, w.Detail, Formatters.Reset(w, p, now),
-                w.Forecast is { BeforeReset: false } ? "lasts until it resets at this pace" : null, $"from {w.Source.DisplayName()}" }.Where(t => t is not null)));
+            string.Join(" · ", new[] { w.Label, w.IsAtLeast ? $"at least {Formatters.Percent(w.UsedPercent)} used" : IsOld(w) ? "current usage not known" : null, w.Detail, Formatters.Reset(w, p, now),
+                w.Forecast is { BeforeReset: false } ? "lasts until it resets at this pace" : null, $"from {w.Source.DisplayName()}" }.Where(t => t is not null)), IsOld: IsOld(w));
+        bool IsOld(UsageWindow w) => w.IsAtLeast || (w.UsedPercent is null && u.Hint is not null);
         static bool IsSpend(UsageWindow w) => w.Id == CodexUsageParser.SpendId;
         return u.Windows.Where(w => !w.IsExtra && !IsSpend(w)).Select(Row)
             .Concat(u.Notes.Select(n => new UsageRowModel(n.Id, n.Label, n.Value, null, UsageLevel.Normal, null, $"{n.Label} · {n.Value}", IsNote: true)))

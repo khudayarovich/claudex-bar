@@ -112,6 +112,39 @@ public class ClaudeUsageRegressionTests
         Assert.Equal(("Max 20×", 77d), (last!.Plan, last.Windows[0].UsedPercent));
     }
 
+    /// <summary>The Claude app stops saving its numbers unless its tray icon is opened, so an old one is not the current one.</summary>
+    [Theory]
+    [InlineData(10, "22%", "17%", true)]
+    [InlineData(60, "22%+", "17%+", false)]
+    [InlineData(186, "—", "17%+", false)]   // the 5h window ended 136 min after the last sample at the latest
+    public async Task OldClaudeNumbersAreNotShownAsCurrent(int minutesLater, string five, string week, bool fresh)
+    {
+        using var dir = new TempDir();
+        string Row(int minutes, int fh, int sd) =>
+            $"{{\"t\":{_now.AddMinutes(minutes).ToUnixTimeMilliseconds()},\"u\":{{\"fh\":{fh},\"sd\":{sd}}}}}";
+        dir.Write("desktop/plan-usage-history.json", $"{{\"samples\":[{Row(-217, 0, 14)},{Row(-164, 22, 17)},{Row(0, 22, 17)}]}}");
+        using var provider = new ClaudeUsageProvider(new ClaudePaths(dir.Path, Path.Combine(dir.Path, "desktop"), Path.Combine(dir.Path, "none.json")),
+            new StubHttp("{}"), () => _now.AddMinutes(minutesLater)) { UseApi = false };
+        ProviderUsage? last = null;
+        provider.Changed += u => last = u;
+        await provider.TickAsync(false);
+        Assert.Equal([five, week], last!.Windows.Select(w => Formatters.Usage(w, Provider.Claude)));
+        Assert.Equal(fresh ? UsageStatusKind.Ok : UsageStatusKind.Stale, last.Status.Kind);
+        Assert.Equal(fresh ? 22 : null, last.MostConstrained?.UsedPercent);
+        Assert.Equal(fresh ? null : ClaudeUsageProvider.OpenClaudeApp, last.Hint);
+    }
+
+    [Fact]
+    public void LatestResetIsAFullLengthAfterTheWindowWasFirstSeen()
+    {
+        DateTimeOffset? Latest(params (int Minutes, double V)[] s) =>
+            Core.ResetEstimator.LatestReset(s.Select(x => new Core.ResetEstimator.Sample(_now.AddMinutes(x.Minutes), x.V)).ToList(), TimeSpan.FromHours(5));
+        Assert.Equal(_now.AddMinutes(53 + 300), Latest((0, 0), (53, 22), (217, 22)));
+        Assert.Equal(_now.AddMinutes(60 + 300), Latest((0, 80), (60, 5), (120, 9)));
+        Assert.Equal(_now.AddMinutes(320 + 300), Latest((0, 0), (60, 10), (320, 22)));   // may be a later window
+        Assert.Null(Latest((0, 9), (10, 0)));
+    }
+
     /// <summary>While no session runs the API is asked every 10 minutes, so 8 minutes is not stale.</summary>
     [Fact]
     public async Task IdlePollingDoesNotLookStale()

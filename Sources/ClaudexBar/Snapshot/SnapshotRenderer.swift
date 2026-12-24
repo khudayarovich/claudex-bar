@@ -46,6 +46,7 @@ enum SnapshotRenderer {
             Case(name: "expanded-all-lit", scenario: "all-lit", mode: .expanded),
             Case(name: "expanded-many", scenario: "many", mode: .expanded),
             Case(name: "expanded-limits", scenario: "limits", mode: .expanded),
+            Case(name: "expanded-old-usage", scenario: "old", mode: .expanded),
             Case(name: "expanded-forecast", scenario: "forecast", mode: .expanded, update: AppVersion("0.4.0")),
             Case(name: "expanded-extras", scenario: "extras", mode: .expanded),
             Case(name: "expanded-idle", scenario: "idle", mode: .expanded),

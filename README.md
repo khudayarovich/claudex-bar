@@ -33,16 +33,18 @@ Claude lives on the left of the notch, Codex on the right. Each side shows the a
 
 | Lamp | Meaning |
 | --- | --- |
-| 🟢 **Green**, breathing | The agent is working |
-| 🟡 **Yellow**, steady | A turn finished and the session is waiting for your next prompt. After 30 minutes it dims to "parked" |
-| 🔴 **Red**, blinking | The session needs you: a permission prompt or a question — or it's blocked by an error or a usage limit |
+| 🟢 **Green** | The agent is working |
+| 🟡 **Yellow** | A turn finished and the session is waiting for your next prompt. After 30 minutes it dims to "parked" |
+| 🔴 **Red** | The session needs you: a permission prompt or a question — or it's blocked by an error or a usage limit |
 | All dim | No session is running |
+
+When a lamp turns green it breathes for about 12 seconds, and when it turns red it blinks for about 20. Then it stays lit, so nothing keeps drawing on your battery.
 
 With several sessions, **every lamp whose state is present lights up**. Red and green together mean one session is waiting on you while another keeps working. With a single session it behaves like an ordinary traffic light.
 
-The **ring** around each logo shows the plan's most constrained usage window: green below 50 % used, yellow below 80 %, orange below 100 %, red at the limit. No ring means no usage data yet.
+The **ring** around each logo shows the plan's most constrained usage window: green below 50 % used, yellow below 80 %, orange below 100 %, red at the limit. No ring means there are no current numbers.
 
-Rings and bars fill up as you use a plan, on both sides: a short line means little used. The numbers read the way each app writes them: **Claude** shows how much you've used (`32%`), **Codex** how much is left (`68% left`), with the time it resets.
+The rings fill up as you use a plan, on both sides: a short line means little used. In the panel, the bars and numbers read the way each app shows them: **Claude** counts what you've used (`32%`, the bar fills up), **Codex** what's left (`68% left`, the bar starts full and drains), with the time it resets.
 
 When a limit is reached, the bar and the ring turn red and the session says why:
 
@@ -224,7 +226,7 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 - **One engine per platform, same rules.** The macOS engine (`ClaudexCore`) is pure Swift with no UI. The Windows port re-implements the same rules in C#, and both run against the same test fixtures.
 - **Large logs, small reads.** Codex session logs can grow to hundreds of megabytes. ClaudexBar scans backwards from the end with a fixed budget to find the current turn, then follows only new lines.
 - **Liveness, not timestamps.** A Claude session counts as alive only while its process runs with the start time the registry recorded; a Codex session, only while a Codex process holds its log open (libproc on macOS, the Restart Manager on Windows).
-- **Animation at near-zero CPU.** On macOS the island is an AppKit panel with SwiftUI content that springs open from the notch's center, and the lamps are Core Animation layers that pulse on the GPU. On Windows the island is an Avalonia window whose lamps run on the compositor. Reduce Motion (macOS) and Windows' animation setting are respected.
+- **Animation that ends.** The lamps pulse only for a moment after a change, because even a small animation that never stops keeps the display system busy. On macOS the island is an AppKit panel with SwiftUI content that springs open from the notch's center, and the lamps are Core Animation layers. On Windows the island is an Avalonia window whose lamps run on the compositor. Reduce Motion (macOS) and Windows' animation setting are respected.
 
 </details>
 
@@ -239,6 +241,7 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 ## Known limitations
 
 - **Codex approvals aren't detected.** Codex doesn't record approval prompts anywhere ClaudexBar can read them, so a Codex session waiting for an approval still shows green. Codex questions are detected and turn the lamp red.
+- **Claude's numbers can be old if you only use the Claude app.** ClaudexBar then reads the numbers that app saves, and the app stops saving them a day after you last opened its menu-bar icon (tray icon on Windows). After 20 minutes without a new one, ClaudexBar shows them in grey: `17%+` means at least that much, `—` means the window has started over since. Click that icon once and they're current again. Claude Code in a terminal doesn't need this while its own login is valid.
 - **Claude reset times can be approximate.** When Claude Code's saved login has expired, the numbers come from the Claude app's saved history, which has no reset times. ClaudexBar then estimates the reset from that history and marks it `≈`, or leaves it out.
 - **A forecast is an estimate.** It assumes you keep going at the recent pace, so it moves when your pace does.
 - **Some context settings can't be seen.** ClaudexBar reads the auto-compact window from your own Claude Code settings. A size set in a project's settings, in a shell variable or with `--autocompact` isn't visible to it, so that session's meter can be off. The meter is empty right after a compaction, until the next reply.
@@ -260,7 +263,7 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 
 **My Mac has no notch.** Then ClaudexBar draws a small pill at the top center of the screen. The same happens on external displays and with the lid closed.
 
-**Will it drain my battery?** It shouldn't. The lamps are animated by the system compositor rather than redrawn, so ClaudexBar sits near 0 % CPU even while they pulse. Usage is checked every few minutes, and less often when nothing is running.
+**Will it drain my battery?** It shouldn't. ClaudexBar sits near 0 % CPU, and the lamps pulse only for a few seconds after a change. Up to version 0.3.0 they pulsed for as long as an agent worked, which kept the display system busy; update if you have an older one. Usage is checked every few minutes, and less often when nothing is running.
 
 **A session shows the wrong state.** Please open an [issue](https://github.com/khudayarovich/claudex-bar/issues) with your Claude Code or Codex version. On macOS, `make probe ARGS=claude-sessions` (or `codex-sessions`, `usage`) prints what ClaudexBar sees, without tokens.
 

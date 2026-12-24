@@ -497,13 +497,13 @@ internal sealed class IslandWindow : Window
                 DockPanel.SetDock(reset, Dock.Right);
                 row.Children.Add(reset);
             }
-            var pct = Text(r.PercentText, 10.5, Palette.Primary, FontWeight.SemiBold);
+            var pct = Text(r.PercentText, 10.5, r.IsOld ? Palette.Tertiary : Palette.Primary, FontWeight.SemiBold);
             pct.MinWidth = percentWidth;
             pct.TextAlignment = TextAlignment.Right;
             DockPanel.SetDock(pct, Dock.Right);
             row.Children.Add(pct);
             var bar = new UsageBar { Margin = new Thickness(7, 0), IsVisible = !r.IsNote };
-            bar.Set(r.Fraction, r.Level);
+            bar.Set(r.Fraction, r.Level, r.IsOld);
             row.Children.Add(bar);
             card.Children.Add(row);
         }
@@ -520,6 +520,13 @@ internal sealed class IslandWindow : Window
             line.Children.Add(icon);
             line.Children.Add(Text(forecast, 10, orange, FontWeight.Medium));
             ToolTip.SetTip(line, s.ForecastHelp ?? forecast);
+            card.Children.Add(line);
+        }
+        else if (s.Hint is { } hint)
+        {
+            var line = new Panel { Height = Metrics.UsageRow, Background = Brushes.Transparent };
+            line.Children.Add(Text("↻  " + hint.Text, 10, Palette.Secondary, FontWeight.Medium));
+            ToolTip.SetTip(line, hint.Help);
             card.Children.Add(line);
         }
         return card;

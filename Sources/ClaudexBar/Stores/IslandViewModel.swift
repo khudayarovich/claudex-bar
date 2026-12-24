@@ -16,6 +16,8 @@ final class IslandViewModel {
         var resetHelp: String?
         /// A plain "label … value" line without a bar (Codex credits).
         var isNote = false
+        /// An old reading, shown in grey.
+        var isOld = false
     }
 
     struct ContextModel: Equatable {
@@ -37,6 +39,8 @@ final class IslandViewModel {
         /// "5h runs out around 15:40 at this pace", when that may come before the reset.
         var forecast: String?
         var forecastHelp: String?
+        /// How to get current numbers, when these are old.
+        var hint: UsageHint?
         var accessibility = ""
 
         init(provider: Provider) {
@@ -83,7 +87,7 @@ final class IslandViewModel {
     func session(id: String) -> AgentSession? { sessionsByID[id] }
 
     var contentMetrics: ExpandedContentMetrics {
-        func lines(_ s: ProviderSummary) -> Int { max(1, s.usage.count) + (s.forecast == nil ? 0 : 1) }
+        func lines(_ s: ProviderSummary) -> Int { max(1, s.usage.count) + (s.forecast == nil && s.hint == nil ? 0 : 1) }
         let usageRows = max(lines(claude), lines(codex))
         return ExpandedContentMetrics(usageRows: usageRows, sessionRows: rows.count, hasMoreRow: hiddenRowCount > 0)
     }
@@ -151,6 +155,7 @@ final class IslandViewModel {
         let soonest = Self.soonestForecast(u, now: now)
         s.forecast = soonest.flatMap { Formatters.shortForecast($0, now: now) }
         s.forecastHelp = soonest.flatMap { Formatters.forecast($0, now: now) }
+        s.hint = s.forecast == nil ? u.hint : nil
         switch u.status {
         case .loading: s.usageNote = "Loading usage…"
         case .ok: s.usageNote = nil
@@ -182,11 +187,13 @@ final class IslandViewModel {
     private static func usageRows(_ u: ProviderUsage, provider p: Provider, now: Date) -> [UsageRowModel] {
         func row(_ w: UsageWindow) -> UsageRowModel {
             let pace = w.forecast.flatMap { $0.beforeReset == false ? "lasts until it resets at this pace" : nil }
-            let help = [w.label, w.detail, Formatters.reset(w, p, now: now), pace, "from \(w.source.displayName)"]
+            let isOld = w.isAtLeast || (w.usedPercent == nil && u.hint != nil)
+            let old = w.isAtLeast ? "at least \(Formatters.percent(w.usedPercent)) used" : isOld ? "current usage not known" : nil
+            let help = [w.label, old, w.detail, Formatters.reset(w, p, now: now), pace, "from \(w.source.displayName)"]
             return UsageRowModel(id: w.id, label: w.label, percentText: Formatters.usage(w, p),
-                                 fraction: w.fraction, level: UsageLevel(percent: w.usedPercent),
+                                 fraction: w.barFraction(p), level: UsageLevel(percent: w.usedPercent),
                                  resetText: Formatters.shortReset(w, p, now: now),
-                                 resetHelp: help.compactMap { $0 }.joined(separator: " · "))
+                                 resetHelp: help.compactMap { $0 }.joined(separator: " · "), isOld: isOld)
         }
         let isSpend = { (w: UsageWindow) in w.id == CodexUsageParser.spendID }
         return u.windows.filter { !$0.isExtra && !isSpend($0) }.map(row)

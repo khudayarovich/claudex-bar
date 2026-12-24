@@ -531,6 +531,10 @@ public sealed class CodexSessionSource : IDisposable
 
 public sealed class ClaudeUsageProvider : IDisposable
 {
+    /// <summary>The Claude app stops saving its usage numbers a day after its tray icon was last opened.</summary>
+    public static readonly UsageHint OpenClaudeApp = new("Click Claude's tray icon to update",
+        "The Claude app keeps its usage numbers current for a day after you open its tray icon");
+
     public event Action<ProviderUsage>? Changed;
     /// <summary>Turning it off drops the API's numbers; turning it on fetches at the next refresh.</summary>
     public bool UseApi
@@ -692,12 +696,18 @@ public sealed class ClaudeUsageProvider : IDisposable
         else if (newest is { } n)
         {
             // Two missed polls, whatever the current polling pace is.
-            var staleAfter = n == _api?.ObservedAt ? 2 * PollInterval : TimeSpan.FromMinutes(45);
+            // The Claude app saves its numbers every 15 minutes at most.
+            var staleAfter = n == _api?.ObservedAt ? 2 * PollInterval : TimeSpan.FromMinutes(20);
             status = now - n > staleAfter ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
+            // Usage goes on elsewhere without a trace here, so an old number is not the current one.
+            if (status.Kind == UsageStatusKind.Stale) windows = windows.Select(w => w.Outdated()).ToList();
         }
         else status = UsageStatus.Ok;
         var usage = new ProviderUsage(Provider.Claude, _credentialPlan ?? _accountPlan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest)
-            { AccountTag = UsageHistory.TagFor(_organization) };
+        {
+            AccountTag = UsageHistory.TagFor(_organization),
+            Hint = status.Kind != UsageStatusKind.Ok && _paths.DesktopAppPresent ? OpenClaudeApp : null,
+        };
         if (usage.SameAs(_last)) return;
         _last = usage;
         Changed?.Invoke(usage);

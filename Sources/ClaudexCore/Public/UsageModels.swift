@@ -46,6 +46,10 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
     public var isExtra = false
     /// Where the window is heading at the current pace, once there are enough readings.
     public var forecast: UsageForecast? = nil
+    /// The latest moment the window can reset, for sources that don't say when it does.
+    public var resetsBy: Date? = nil
+    /// The reading is old and usage only grows until the reset: "17%+". Too vague for the ring.
+    public var isAtLeast = false
 
     public init(
         id: String, kind: WindowKind, label: String, usedPercent: Double?, resetsAt: Date?,
@@ -66,11 +70,12 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
 
     /// Applies the reset rule: if the window has already reset, report 0 %.
     public func resolved(now: Date) -> UsageWindow {
-        guard let r = resetsAt, r <= now, fetchedAt < r else { return self }
+        guard let r = resetsAt ?? resetsBy, r <= now, fetchedAt < r else { return self }
         var copy = self
         copy.usedPercent = 0
         copy.isReset = true
         copy.resetsAt = nil
+        copy.resetsBy = nil
         copy.resetIsEstimate = false
         copy.detail = nil
         copy.hasSliverLeft = false
@@ -78,8 +83,28 @@ public struct UsageWindow: Sendable, Hashable, Identifiable {
         return copy
     }
 
-    /// Used fraction, 0…1. Rings and bars fill with it on both sides, so a longer line always means more used.
+    /// What a reading still says once it's old and work may have gone on since: at least that much,
+    /// or nothing at all if it was 0 % or the window has started over.
+    public func outdated() -> UsageWindow {
+        var copy = self
+        copy.forecast = nil
+        guard let used = usedPercent, used > 0, !isReset else {
+            copy.usedPercent = nil
+            copy.isReset = false
+            return copy
+        }
+        copy.isAtLeast = used < 100
+        return copy
+    }
+
+    /// Used fraction, 0…1. The rings fill with it on both sides, so a longer ring always means more used.
     public var fraction: Double? { usedPercent.map { min(max($0 / 100, 0), 1) } }
+
+    /// What a bar in the panel shows, like the number next to it: the used part for Claude, the part
+    /// that's left for Codex. The Codex bar starts full and drains, as in the Codex app.
+    public func barFraction(_ provider: Provider) -> Double? {
+        provider.showsRemainingUsage ? remainingPercent.map { $0 / 100 } : fraction
+    }
     /// 100 − used, 0…100.
     public var remainingPercent: Double? { usedPercent.map { min(max(100 - $0, 0), 100) } }
 }
@@ -102,6 +127,16 @@ public struct UsageNote: Sendable, Hashable, Identifiable {
     }
 }
 
+public struct UsageHint: Sendable, Hashable {
+    public var text: String
+    public var help: String
+
+    public init(text: String, help: String) {
+        self.text = text
+        self.help = help
+    }
+}
+
 public enum UsageStatus: Sendable, Hashable {
     case loading
     case ok
@@ -117,6 +152,8 @@ public struct ProviderUsage: Sendable, Hashable {
     public var status: UsageStatus
     public var lastSuccessAt: Date?
     public var notes: [UsageNote] = []
+    /// What the user can do to get current numbers, when the ones here are old or missing.
+    public var hint: UsageHint? = nil
     /// Tells accounts apart without naming them, so one account's pace isn't applied to another.
     public var accountTag: String?
 
@@ -132,7 +169,7 @@ public struct ProviderUsage: Sendable, Hashable {
 
     /// The window closest to its limit (drives the ring around the glyph).
     public var mostConstrained: UsageWindow? {
-        windows.filter { $0.usedPercent != nil && !$0.isExtra }.max { ($0.usedPercent ?? 0) < ($1.usedPercent ?? 0) }
+        windows.filter { $0.usedPercent != nil && !$0.isExtra && !$0.isAtLeast }.max { ($0.usedPercent ?? 0) < ($1.usedPercent ?? 0) }
     }
 
     public var isAtLimit: Bool { limitReached || (mostConstrained?.usedPercent ?? 0) >= 100 }

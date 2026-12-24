@@ -92,7 +92,7 @@ public static class Formatters
     /// <summary>"32%" for Claude; "68% left" for Codex.</summary>
     public static string Usage(UsageWindow w, Provider p)
     {
-        if (!p.ShowsRemainingUsage()) return Percent(w.UsedPercent);
+        if (!p.ShowsRemainingUsage()) return Percent(w.UsedPercent) + (w.IsAtLeast ? "+" : "");
         if (w.RemainingPercent is not { } left) return "—";
         return w.HasSliverLeft ? "<1% left" : $"{(int)Math.Round(left, MidpointRounding.ToEven)}% left";
     }

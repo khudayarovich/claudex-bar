@@ -24,6 +24,7 @@ internal static class SnapshotRenderer
                 new PeekEvent("u", PeekKind.Usage, Provider.Codex, LampColor.Yellow, "Codex 5h: 20% left", "usage is high · resets 14:05", null, now)),
             ("peek-forecast", "forecast", IslandMode.Peek,
                 new PeekEvent("f", PeekKind.Forecast, Provider.Claude, LampColor.Yellow, "Claude 5h runs out around 15:40", "at this pace", null, now)),
+            ("expanded-old-usage", "old", IslandMode.Expanded, null),
             ("expanded-forecast", "forecast", IslandMode.Expanded, null),
             ("expanded-mixed", "mixed", IslandMode.Expanded, null),
             ("expanded-limits", "limits", IslandMode.Expanded, null),

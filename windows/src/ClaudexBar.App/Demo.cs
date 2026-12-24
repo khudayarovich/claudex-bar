@@ -24,6 +24,7 @@ internal static class DemoScenarios
         "limits" => Usage(now, claude5h: 100, claudeWeek: 86, codex5h: 100, codexWeek: 97),
         "all-lit" => Usage(now, claude5h: 64, claudeWeek: 81, codexWeek: 44),
         "forecast" => Forecasts(now),
+        "old" => Old(now),
         "extras" => Extras(now),
         _ => Usage(now),
     };
@@ -36,6 +37,20 @@ internal static class DemoScenarios
             Windows = p.Windows.Select((w, i) => i == window ? w with { Forecast = new UsageForecast(runsOutAt, true) } : w).ToList(),
         };
         return u with { Claude = With(u.Claude, 0, now.AddMinutes(65)), Codex = With(u.Codex, 1, now.AddHours(30)) };
+    }
+
+    /// <summary>Hours after the Claude app last saved its numbers: the 5h window has started over since.</summary>
+    private static UsageSnapshot Old(DateTimeOffset now)
+    {
+        var u = Usage(now, claudeWeek: 17);
+        return u with
+        {
+            Claude = u.Claude with
+            {
+                Windows = u.Claude.Windows.Select((w, i) => (w with { ResetsAt = null, IsReset = i == 0 }).Outdated()).ToList(),
+                Status = new UsageStatus(UsageStatusKind.Stale, now.AddHours(-3)), Hint = ClaudeUsageProvider.OpenClaudeApp,
+            },
+        };
     }
 
     /// <summary>Every kind of usage row: scoped Claude windows, Codex credits, a spend limit and a model's own limit.</summary>
@@ -72,7 +87,7 @@ internal static class DemoScenarios
     public static List<AgentSession> Sessions(string name, DateTimeOffset now) => name switch
     {
         "single-green" => [Session("a", Provider.Claude, SessionState.Working, "claudex-bar", "Running Bash: dotnet build", 95, now)],
-        "mixed" or "forecast" =>
+        "mixed" or "forecast" or "old" =>
         [
             Session("a", Provider.Claude, SessionState.Working, "claudex-bar", "Editing IslandWindow.cs", 312, now, context: 86),
             Session("b", Provider.Claude, SessionState.Attention(AttentionReason.Approval("Bash", "rm -rf bin")), "api-server",

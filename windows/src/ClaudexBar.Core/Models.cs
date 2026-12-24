@@ -152,22 +152,38 @@ public sealed record UsageWindow(
     public bool IsExtra { get; init; }
     /// <summary>Where the window is heading at the current pace, once there are enough readings.</summary>
     public UsageForecast? Forecast { get; init; }
+    /// <summary>The latest moment the window can reset, for sources that don't say when it does.</summary>
+    public DateTimeOffset? ResetsBy { get; init; }
+    /// <summary>The reading is old and usage only grows until the reset: "17%+". Too vague for the ring.</summary>
+    public bool IsAtLeast { get; init; }
 
     /// <summary>If the window has reset since the value was observed, report 0 %.</summary>
     public UsageWindow Resolved(DateTimeOffset now)
     {
-        if (ResetsAt is { } r && r <= now && FetchedAt < r)
-            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetIsEstimate = false, Detail = null, HasSliverLeft = false, Forecast = null };
+        if ((ResetsAt ?? ResetsBy) is { } r && r <= now && FetchedAt < r)
+            return this with { UsedPercent = 0, IsReset = true, ResetsAt = null, ResetsBy = null, ResetIsEstimate = false, Detail = null, HasSliverLeft = false, Forecast = null };
         return this;
     }
 
-    /// <summary>Used fraction, 0…1. Rings and bars fill with it on both sides, so a longer line always means more used.</summary>
+    /// <summary>What a reading still says once it's old and work may have gone on since: at least that much,
+    /// or nothing at all if it was 0 % or the window has started over.</summary>
+    public UsageWindow Outdated() => UsedPercent is > 0 and var used && !IsReset
+        ? this with { IsAtLeast = used < 100, Forecast = null }
+        : this with { UsedPercent = null, IsReset = false, Forecast = null };
+
+    /// <summary>Used fraction, 0…1. The rings fill with it on both sides, so a longer ring always means more used.</summary>
     public double? Fraction => UsedPercent is { } v ? Math.Clamp(v / 100, 0, 1) : null;
     public double? RemainingPercent => UsedPercent is { } v ? Math.Clamp(100 - v, 0, 100) : null;
+
+    /// <summary>What a bar in the panel shows, like the number next to it: the used part for Claude, the part
+    /// that's left for Codex. The Codex bar starts full and drains, as in the Codex app.</summary>
+    public double? BarFraction(Provider p) => p.ShowsRemainingUsage() ? RemainingPercent / 100 : Fraction;
 }
 
 /// <summary>A usage line without a percentage, such as Codex's credit balance.</summary>
 public sealed record UsageNote(string Id, string Label, string Value);
+
+public sealed record UsageHint(string Text, string Help);
 
 public enum UsageStatusKind { Loading, Ok, Stale, Unavailable }
 
@@ -188,15 +204,17 @@ public sealed record ProviderUsage(
     public static ProviderUsage Empty(Provider p) => new(p, null, [], false, UsageStatus.Loading, null);
 
     public IReadOnlyList<UsageNote> Notes { get; init; } = [];
+    /// <summary>What the user can do to get current numbers, when the ones here are old or missing.</summary>
+    public UsageHint? Hint { get; init; }
     /// <summary>Tells accounts apart without naming them, so one account's pace isn't applied to another.</summary>
     public string? AccountTag { get; init; }
 
     public UsageWindow? MostConstrained =>
-        Windows.Where(w => w is { UsedPercent: not null, IsExtra: false }).OrderByDescending(w => w.UsedPercent!.Value).FirstOrDefault();
+        Windows.Where(w => w is { UsedPercent: not null, IsExtra: false, IsAtLeast: false }).OrderByDescending(w => w.UsedPercent!.Value).FirstOrDefault();
 
     public bool SameAs(ProviderUsage? o) =>
         o is not null && o.Provider == Provider && o.Plan == Plan && o.LimitReached == LimitReached &&
-        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.AccountTag == AccountTag && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
+        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.AccountTag == AccountTag && o.Hint == Hint && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
 }
 
 public sealed record UsageSnapshot(ProviderUsage Claude, ProviderUsage Codex, DateTimeOffset GeneratedAt)

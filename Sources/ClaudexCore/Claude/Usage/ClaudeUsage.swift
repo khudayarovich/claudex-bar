@@ -208,9 +208,11 @@ public enum ClaudeUsageParser {
             case .weekly: estimate = ClaudeResetEstimator.weeklyReset(series, observedAt: at)
             default: estimate = nil
             }
-            windows.append(UsageWindow(id: id, kind: kind, label: label, usedPercent: v, resetsAt: estimate,
-                                       windowDuration: duration, source: .claudeDesktopCache, fetchedAt: at,
-                                       resetIsEstimate: estimate != nil))
+            var window = UsageWindow(id: id, kind: kind, label: label, usedPercent: v, resetsAt: estimate,
+                                     windowDuration: duration, source: .claudeDesktopCache, fetchedAt: at,
+                                     resetIsEstimate: estimate != nil)
+            window.resetsBy = ClaudeResetEstimator.latestReset(series, duration: duration)
+            windows.append(window)
         }
         return windows.isEmpty ? nil : ClaudeUsageReading(windows: windows, observedAt: at, source: .claudeDesktopCache)
     }
@@ -263,6 +265,11 @@ public enum ClaudeUsageParser {
 // MARK: - Provider
 
 public actor ClaudeUsageProvider {
+    /// The Claude app stops saving its usage numbers a day after its menu-bar icon was last opened.
+    public static let openClaudeApp = UsageHint(
+        text: "Click Claude's menu-bar icon to update",
+        help: "The Claude app keeps its usage numbers current for a day after you open its menu-bar icon")
+
     public nonisolated let updates: AsyncStream<ProviderUsage>
     private nonisolated let continuation: AsyncStream<ProviderUsage>.Continuation
 
@@ -454,7 +461,7 @@ public actor ClaudeUsageProvider {
 
     private func emit() {
         let now = clock()
-        let windows = ClaudeUsageParser.merge(api: options.useAPI ? apiReading : nil, cache: cacheReading, now: now)
+        var windows = ClaudeUsageParser.merge(api: options.useAPI ? apiReading : nil, cache: cacheReading, now: now)
         let newest = [apiReading?.observedAt, cacheReading?.observedAt].compactMap { $0 }.max()
         let status: UsageStatus
         if windows.isEmpty {
@@ -462,8 +469,11 @@ public actor ClaudeUsageProvider {
         } else if let newest {
             // Two missed polls, whatever the current polling pace is.
             let interval = active ? options.activeInterval : options.idleInterval
-            let staleAfter: TimeInterval = newest == apiReading?.observedAt ? 2 * interval : 45 * 60
+            // The Claude app saves its numbers every 15 minutes at most.
+            let staleAfter: TimeInterval = newest == apiReading?.observedAt ? 2 * interval : 20 * 60
             status = now.timeIntervalSince(newest) > staleAfter ? .stale(since: newest) : .ok
+            // Usage goes on elsewhere without a trace here, so an old number is not the current one.
+            if case .stale = status { windows = windows.map { $0.outdated() } }
         } else {
             status = .ok
         }
@@ -471,6 +481,7 @@ public actor ClaudeUsageProvider {
                                   limitReached: windows.contains { ($0.usedPercent ?? 0) >= 100 },
                                   status: status, lastSuccessAt: newest)
         usage.accountTag = UsageHistory.accountTag(organization)
+        if status != .ok, fs.stat(paths.desktopSupport)?.isDirectory == true { usage.hint = Self.openClaudeApp }
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)
@@ -509,6 +520,17 @@ public enum ClaudeResetEstimator {
         guard hi >= lo, hi.timeIntervalSince(lo) <= maxUncertainty else { return nil }
         let reset = lo.addingTimeInterval(hi.timeIntervalSince(lo) / 2 + fiveHours)
         return reset > observedAt ? reset : nil
+    }
+
+    /// The latest moment the window seen in the last sample can reset: a full length after the first
+    /// sample that surely belongs to it. Nil while nothing is used, since no window is running then.
+    public static func latestReset(_ samples: [Sample], duration: TimeInterval) -> Date? {
+        guard let last = samples.last, last.v > 0 else { return nil }
+        var k = samples.count - 1
+        while k > 0, samples[k - 1].v > 0, samples[k].v >= samples[k - 1].v - 1 { k -= 1 }
+        // The window began after sample k-1. If it can't have ended before the last sample, it's one window.
+        let isOneWindow = k > 0 && samples[k - 1].t.addingTimeInterval(duration) >= last.t
+        return (isOneWindow ? samples[k].t : last.t).addingTimeInterval(duration)
     }
 
     /// Weekly: 7 days after the most recent sharp drop, if that drop was sampled tightly.

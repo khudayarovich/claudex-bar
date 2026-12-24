@@ -79,6 +79,69 @@ struct ClaudeUsageTests {
     }
 }
 
+/// The Claude app stops saving its numbers unless its menu-bar icon is opened.
+@Suite("Old Claude usage")
+struct OldClaudeUsageTests {
+    let start = TimeParsing.iso8601("2026-12-24T18:42:00Z")!
+
+    /// Samples as minutes from `start`, read `later` minutes after it.
+    private func usage(_ samples: [(minutes: Double, fh: Double, sd: Double)], later: Double, appInstalled: Bool = true) async throws -> ProviderUsage {
+        let dir = try TempDir()
+        let rows = samples.map { s in
+            #"{"t":\#(Int64(start.addingTimeInterval(s.minutes * 60).timeIntervalSince1970 * 1000)),"u":{"fh":\#(s.fh),"sd":\#(s.sd)}}"#
+        }
+        dir.write("desktop/plan-usage-history.json", #"{"version":2,"samples":[\#(rows.joined(separator: ","))]}"#)
+        let paths = ClaudePaths(home: dir.url("claude"), desktopSupport: dir.url("desktop"), accountFile: dir.url(".claude.json"))
+        var options = ClaudeUsageProvider.Options()
+        options.useAPI = false
+        let now = start.addingTimeInterval(later * 60)
+        let provider = ClaudeUsageProvider(paths: paths, http: FakeHTTPClient([]), options: options, clock: { now })
+        await provider.refresh(force: false)
+        var updates = provider.updates.makeAsyncIterator()
+        return try #require(await updates.next())
+    }
+
+    private let samples: [(minutes: Double, fh: Double, sd: Double)] = [(-217, 0, 14), (-164, 22, 17), (0, 22, 17)]
+
+    @Test func freshNumbersAreShownAsTheyAre() async throws {
+        let u = try await usage(samples, later: 10)
+        #expect(u.status == .ok)
+        #expect(u.windows.map { Formatters.usage($0, .claude) } == ["22%", "17%"])
+        #expect(u.mostConstrained?.usedPercent == 22)
+        #expect(u.hint == nil)
+    }
+
+    @Test func oldNumbersSayAtLeast() async throws {
+        let u = try await usage(samples, later: 60)
+        #expect(u.status == .stale(since: start))
+        #expect(u.windows.map { Formatters.usage($0, .claude) } == ["22%+", "17%+"])
+        #expect(u.mostConstrained == nil)   // no ring from a number that may be far off
+        #expect(u.hint == ClaudeUsageProvider.openClaudeApp)
+    }
+
+    @Test func aWindowThatHasEndedIsUnknown() async throws {
+        // First seen 164 min before the last sample, so it ended 136 min after it at the latest.
+        let u = try await usage(samples, later: 186)
+        #expect(u.windows.map { Formatters.usage($0, .claude) } == ["—", "17%+"])
+        #expect(!u.limitReached)
+    }
+
+    @Test func aReachedLimitHoldsUntilTheWindowEnds() async throws {
+        let full: [(minutes: Double, fh: Double, sd: Double)] = [(-60, 0, 40), (-10, 90, 45), (0, 100, 46)]
+        let during = try await usage(full, later: 120)
+        #expect(Formatters.usage(during.windows[0], .claude) == "100%")
+        #expect(during.limitReached)
+        let after = try await usage(full, later: 400)
+        #expect(after.windows[0].usedPercent == nil)
+        #expect(!after.limitReached)
+    }
+
+    @Test func anOldZeroIsUnknown() async throws {
+        let u = try await usage([(-30, 5, 20), (0, 0, 20)], later: 90)
+        #expect(u.windows.map { Formatters.usage($0, .claude) } == ["—", "20%+"])
+    }
+}
+
 @Suite("Claude reset estimator")
 struct ClaudeResetEstimatorTests {
     typealias S = ClaudeResetEstimator.Sample
@@ -99,6 +162,18 @@ struct ClaudeResetEstimatorTests {
 
     @Test func sessionResetNilWhenIdle() {
         #expect(ClaudeResetEstimator.sessionReset([S(t: at(0), v: 5), S(t: at(15), v: 0)], observedAt: at(15)) == nil)
+    }
+
+    @Test func latestResetIsAFullLengthAfterTheWindowWasFirstSeen() {
+        let five = 5.0 * 3600
+        // One window: it began after the 0 %, and can't have ended before the last sample.
+        #expect(ClaudeResetEstimator.latestReset([S(t: at(0), v: 0), S(t: at(53), v: 22), S(t: at(217), v: 22)], duration: five) == at(53 + 300))
+        #expect(ClaudeResetEstimator.latestReset([S(t: at(0), v: 80), S(t: at(60), v: 5), S(t: at(120), v: 9)], duration: five) == at(60 + 300))
+        // Could be a later window than the one first seen, so only the last sample counts.
+        #expect(ClaudeResetEstimator.latestReset([S(t: at(0), v: 0), S(t: at(60), v: 10), S(t: at(320), v: 22)], duration: five) == at(320 + 300))
+        #expect(ClaudeResetEstimator.latestReset([S(t: at(10), v: 22)], duration: five) == at(10 + 300))
+        #expect(ClaudeResetEstimator.latestReset([S(t: at(0), v: 9), S(t: at(10), v: 0)], duration: five) == nil)
+        #expect(ClaudeResetEstimator.latestReset([], duration: five) == nil)
     }
 
     @Test func weeklyResetSevenDaysAfterATightDrop() throws {

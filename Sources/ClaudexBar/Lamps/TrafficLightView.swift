@@ -193,8 +193,8 @@ nonisolated final class LampLayer: CALayer {
         case .off: return (0, 0)
         case .dim: return (0.42, 0)
         case .steady: return (1, 0.55)
-        case .breathing: return (0.9, 0.5)
-        case .blinking: return (1, 0.8)
+        case .breathing: return (1, 0.8)
+        case .blinking: return (1, 1)
         }
     }
 
@@ -213,14 +213,16 @@ nonisolated final class LampLayer: CALayer {
         crossfade(glow, from: glowNow, to: rest.glow, duration: fade)
         guard !reduceMotion else { return }
 
+        // Pulses only for a moment after a change, then stays lit. A pulse that never ends makes the
+        // system redraw the screen all day, which costs battery even though this app does nothing.
         let start = CACurrentMediaTime() + fade
         switch newMode {
         case .breathing:
-            lit.add(Self.loop(from: 0.72, to: 1.0, period: 2.4, start: start), forKey: "loop")
-            glow.add(Self.loop(from: 0.15, to: 0.85, period: 2.4, start: start), forKey: "loop")
+            lit.add(Self.breath(high: rest.lit, low: 0.72, start: start), forKey: "loop")
+            glow.add(Self.breath(high: rest.glow, low: 0.15, start: start), forKey: "loop")
         case .blinking:
-            lit.add(Self.blink(start: start, low: 0.22), forKey: "loop")
-            glow.add(Self.blink(start: start, low: 0.05), forKey: "loop")
+            lit.add(Self.blink(high: rest.lit, low: 0.22, start: start), forKey: "loop")
+            glow.add(Self.blink(high: rest.glow, low: 0.05, start: start), forKey: "loop")
             if old != .blinking { glow.add(Self.flash(), forKey: "flash") }
         default:
             break
@@ -238,23 +240,24 @@ nonisolated final class LampLayer: CALayer {
         layer.add(a, forKey: "fade")
     }
 
-    /// Autoreversing opacity loop, phase-locked to media time so all lamps pulse together.
-    private static func loop(from: Float, to: Float, period: CFTimeInterval, start: CFTimeInterval) -> CAAnimation {
+    /// Five slow breaths (12 s). Starts and ends at the resting value, so nothing jumps.
+    private static func breath(high: Float, low: Float, start: CFTimeInterval) -> CAAnimation {
         let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = from
-        a.toValue = to
-        a.duration = period / 2
+        a.fromValue = high
+        a.toValue = low
+        a.duration = 1.2
         a.autoreverses = true
         a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        return synced(a, period: period, start: start)
+        return pulse(a, count: 5, start: start)
     }
 
-    private static func blink(start: CFTimeInterval, low: Float) -> CAAnimation {
+    /// Twenty blinks (20 s).
+    private static func blink(high: Float, low: Float, start: CFTimeInterval) -> CAAnimation {
         let a = CAKeyframeAnimation(keyPath: "opacity")
-        a.values = [1, 1, low, low, 1]
+        a.values = [high, high, low, low, high]
         a.keyTimes = [0, 0.42, 0.52, 0.86, 1]
         a.duration = 1.0
-        return synced(a, period: 1.0, start: start)
+        return pulse(a, count: 20, start: start)
     }
 
     private static func flash() -> CAAnimation {
@@ -266,13 +269,9 @@ nonisolated final class LampLayer: CALayer {
         return a
     }
 
-    private static func synced(_ a: CAAnimation, period: CFTimeInterval, start: CFTimeInterval) -> CAAnimation {
-        a.repeatCount = .infinity
-        a.isRemovedOnCompletion = false
-        // Starts after the crossfade (no fill, so the fade shows until then). The time offset
-        // makes the phase a function of absolute media time: every lamp pulses in sync.
-        a.beginTime = start
-        a.timeOffset = start.truncatingRemainder(dividingBy: period)
+    private static func pulse(_ a: CAAnimation, count: Float, start: CFTimeInterval) -> CAAnimation {
+        a.repeatCount = count
+        a.beginTime = start   // after the crossfade (no fill, so the fade shows until then)
         a.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 24)
         return a
     }
