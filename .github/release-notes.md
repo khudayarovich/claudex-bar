@@ -5,12 +5,18 @@ Live status and usage limits for **Claude Code** and **OpenAI Codex**: a traffic
 - Pops out briefly when a session needs you, a long turn finishes, or usage crosses 80 % / 100 %
 - Read-only: installs no hooks, changes no Claude/Codex settings, never refreshes your logins
 
+### New in 0.3.1
+
+- **Codex's bars start full and drain, as in the Codex app.** They now match the number next to them: `68% left` is a bar about two thirds full. At 0 % left the empty bar turns dark red.
+- **Much lighter on the battery.** The lamps used to pulse the whole time an agent worked, which kept the display system busy. Now they pulse for a few seconds after a change and then stay lit.
+- **Old Claude numbers are no longer shown as current.** If you only use the Claude app, it stops saving its usage numbers a day after you last opened its menu-bar icon (tray icon on Windows). ClaudexBar now shows old numbers in grey, as `17%+` or `—`, and tells you to click that icon to update them.
+
 ### New in 0.3.0
 
 - **Limit forecast:** "5h runs out around 15:40 at this pace", when a limit looks set to run out before it resets. It also pops out once per window as an early warning, which you can turn off.
 - **Context meter:** every session shows how full its context is, counted the way Claude Code and Codex count it. It turns orange at 80 %, so you know when to compact or start fresh.
 - **Update notice:** the panel tells you when a new version is out, with a link to it. It asks GitHub once a day, installs nothing, and can be turned off.
-- **Codex's ring and bars now fill up with usage, like Claude's.** Little used means a short line. The numbers still say what's left, as in Codex.
+- **Codex's ring fills up with usage, like Claude's.** Little used means a short line.
 
 ### Download
 
