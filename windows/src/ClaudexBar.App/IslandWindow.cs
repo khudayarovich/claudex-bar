@@ -13,7 +13,7 @@ namespace ClaudexBar.App;
 
 internal enum IslandMode { Collapsed, Peek, Expanded }
 
-internal sealed record IslandActions(Action<string> ActivateSession, Action OpenSettings, Action Refresh, Action OpenUpdate, Action Quit);
+internal sealed record IslandActions(Action<string> ActivateSession, Action OpenSettings, Action Refresh, Action OpenUpdate, Action<Provider> SignIn, Action Quit);
 
 /// <summary>Layout constants shared by the window frame and the content, so they can't disagree.</summary>
 internal static class Metrics
@@ -524,8 +524,20 @@ internal sealed class IslandWindow : Window
         }
         else if (s.Hint is { } hint)
         {
-            var line = new Panel { Height = Metrics.UsageRow, Background = Brushes.Transparent };
-            line.Children.Add(Text("↻  " + hint.Text, 10, Palette.Secondary, FontWeight.Medium));
+            var text = Text(hint.SignsIn ? hint.Text : "↻  " + hint.Text, 10, hint.SignsIn ? Palette.Primary : Palette.Secondary, FontWeight.Medium);
+            Control line;
+            if (hint.SignsIn)
+            {
+                text.TextDecorations = TextDecorations.Underline;
+                var button = new Button
+                {
+                    Content = text, Height = Metrics.UsageRow, MinHeight = 0, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left, Cursor = new Cursor(StandardCursorType.Hand),
+                };
+                button.Click += (_, _) => _actions.SignIn(s.Provider);
+                line = button;
+            }
+            else line = new Panel { Height = Metrics.UsageRow, Background = Brushes.Transparent, Children = { text } };
             ToolTip.SetTip(line, hint.Help);
             card.Children.Add(line);
         }

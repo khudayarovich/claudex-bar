@@ -24,15 +24,19 @@ final class SettingsWindowController {
     private var window: NSWindow?
     private let prefs: Preferences
     private let updates: UpdateMonitor
+    private let vm: IslandViewModel
+    private let signIns: SignInMonitor
 
-    init(prefs: Preferences, updates: UpdateMonitor) {
+    init(prefs: Preferences, updates: UpdateMonitor, vm: IslandViewModel, signIns: SignInMonitor) {
         self.prefs = prefs
         self.updates = updates
+        self.vm = vm
+        self.signIns = signIns
     }
 
     func show() {
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView(prefs: prefs, updates: updates))
+            let host = NSHostingController(rootView: SettingsView(prefs: prefs, updates: updates, vm: vm, signIns: signIns))
             host.sizingOptions = [.preferredContentSize]
             let w = NSWindow(contentViewController: host)
             w.title = "ClaudexBar Settings"
@@ -48,9 +52,53 @@ final class SettingsWindowController {
     }
 }
 
+/// One tool's login: how it stands, and the button for the tool's own sign-in.
+struct AccountRow: View {
+    let provider: Provider
+    let summary: IslandViewModel.ProviderSummary
+    let signIns: SignInMonitor
+    var isInstalled = true
+
+    private var status: String {
+        switch signIns.state(provider) {
+        case .waiting: return "Finish signing in in your browser"
+        case let .failed(message): return message
+        case .idle: break
+        }
+        guard isInstalled else { return "\(provider.toolName) isn't installed on this Mac" }
+        switch summary.login {
+        case .signedIn: return ["Signed in", summary.plan].compactMap { $0 }.joined(separator: " · ")
+        case .signInNeeded: return "Not signed in, or the login has ended"
+        case .unknown: return "Not checked yet"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProviderGlyph(provider: provider, size: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.toolName)
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if signIns.state(provider) == .waiting {
+                ProgressView().controlSize(.small)
+                Button("Cancel") { signIns.cancel(provider) }
+            } else {
+                Button(summary.login == .signedIn ? "Sign In Again…" : "Sign In…") { signIns.signIn(provider) }
+                    .disabled(!isInstalled)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 struct SettingsView: View {
     @Bindable var prefs: Preferences
     let updates: UpdateMonitor
+    let vm: IslandViewModel
+    let signIns: SignInMonitor
+    @State private var installed = Set(Provider.allCases.filter { SignIn.program($0) != nil })
     @State private var loginStatus = LaunchAtLogin.status
 
     /// Registered but not yet approved still counts as on.
@@ -124,9 +172,21 @@ struct SettingsView: View {
             .tabItem { Label("Alerts", systemImage: "bell") }
 
             Form {
+                Section("Accounts") {
+                    AccountRow(provider: .claude, summary: vm.claude, signIns: signIns, isInstalled: installed.contains(.claude))
+                    AccountRow(provider: .codex, summary: vm.codex, signIns: signIns, isInstalled: installed.contains(.codex))
+                    Text("Opens Claude Code's or Codex's own sign-in page in your browser. The login is saved by that tool, for "
+                        + "that tool, and replaces the one it had. ClaudexBar never sees your password.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+
+            Form {
                 Section("Usage limits") {
                     Toggle("Claude: ask Anthropic's usage API with Claude Code's login", isOn: $prefs.claudeUsageAPI)
-                    Text("Otherwise uses the numbers the Claude app already saved. Tokens are only read, never refreshed or stored.")
+                    Text("When that login has expired, Claude Code itself is asked, which renews it. Otherwise uses the numbers the Claude app already saved.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Codex: ask ChatGPT's usage API with Codex's login", isOn: $prefs.codexUsageAPI)
                     Text("Otherwise uses the limits Codex writes to its session logs.")
@@ -164,6 +224,7 @@ struct SettingsView: View {
         // It can be approved or removed in System Settings meanwhile.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginStatus = LaunchAtLogin.status
+            installed = Set(Provider.allCases.filter { SignIn.program($0) != nil })
         }
     }
 }

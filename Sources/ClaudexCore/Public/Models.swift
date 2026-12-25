@@ -10,6 +10,9 @@ public enum Provider: String, Sendable, Hashable, CaseIterable, Codable {
         }
     }
 
+    /// The tool that holds the login.
+    public var toolName: String { self == .claude ? "Claude Code" : "Codex" }
+
     /// Bundle identifier of the provider's desktop app.
     public var desktopBundleID: String {
         switch self {

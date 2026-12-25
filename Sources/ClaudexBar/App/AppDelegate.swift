@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let prefs = Preferences()
     private let vm = IslandViewModel()
     private let updates = UpdateMonitor()
+    private let signIns = SignInMonitor()
     private var feed: StatusFeed?
     private var engine: ClaudexEngine?
     private var demo: DemoDriver?
@@ -38,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openSettings: { [weak self] in self?.openSettings() },
             refresh: { [weak self] in self?.refreshNow() },
             openUpdate: { [weak self] in self?.updates.openPage() },
+            signIn: { [weak self] in self?.signIns.signIn($0) },
             quit: { NSApp.terminate(nil) }
         )
         let coordinator = ScreenCoordinator(prefs: prefs, vm: vm, actions: actions, options: options)
@@ -56,7 +58,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        signIns.onChange = { [weak self] in
+            guard let self else { return }
+            self.vm.signingIn = self.signIns.waiting
+            self.coordinator?.contentChanged()
+        }
+        signIns.onSignedIn = { [weak self] p in
+            guard let self else { return }
+            // Signing in here is how the user asks for the limits, so make sure they're asked for.
+            if p == .claude { self.prefs.claudeUsageAPI = true } else { self.prefs.codexUsageAPI = true }
+            guard let engine = self.engine else { return }
+            Task { await engine.didSignIn(p) }
+        }
+
         if options.demo {
+            // A demo never opens a real sign-in.
+            signIns.run = { _ in try? await Task.sleep(for: .seconds(600)); return .cancelled }
             let d = DemoDriver(speed: options.demoSpeed, freeze: options.demoFreeze)
             demo = d
             feed = d
@@ -92,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         tasks.forEach { $0.cancel() }
         updates.stop()
+        signIns.cancelAll()
         coordinator?.stop()
         if let feed { Task { await feed.stop() } }
     }
@@ -155,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - UI
 
     func openSettings() {
-        if settings == nil { settings = SettingsWindowController(prefs: prefs, updates: updates) }
+        if settings == nil { settings = SettingsWindowController(prefs: prefs, updates: updates, vm: vm, signIns: signIns) }
         settings?.show()
     }
 
@@ -228,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func apply(present: String) {
         let parts = present.split(separator: " ").map(String.init)
         switch parts.first {
+        case "settings": openSettings()
         case "expanded": coordinator?.controllers.values.forEach { $0.present(.expanded, pinned: true) }
         case "collapsed": coordinator?.controllers.values.forEach { $0.collapse() }
         case "peek":

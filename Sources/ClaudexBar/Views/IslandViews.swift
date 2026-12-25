@@ -9,6 +9,7 @@ struct IslandActions {
     var openSettings: () -> Void = {}
     var refresh: () -> Void = {}
     var openUpdate: () -> Void = {}
+    var signIn: (Provider) -> Void = { _ in }
     var quit: () -> Void = {}
 }
 
@@ -158,6 +159,7 @@ struct UsageCardView: View {
     let summary: IslandViewModel.ProviderSummary
     let rows: Int
     let metrics: IslandMetrics
+    var signIn: (Provider) -> Void = { _ in }
 
     private static let maxLabelWidth: CGFloat = 80
 
@@ -173,6 +175,17 @@ struct UsageCardView: View {
     }
 
     private var countsRemaining: Bool { summary.provider.showsRemainingUsage }
+
+    private func hintLabel(_ hint: UsageHint, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 8.5, weight: .semibold))
+            Text(hint.text).font(.system(size: 10, weight: .medium)).underline(hint.signsIn)
+        }
+        .foregroundStyle(color)
+        .lineLimit(1)
+        .frame(height: metrics.usageRowHeight, alignment: .leading)
+        .contentShape(Rectangle())
+    }
 
     /// Fits "≈↻ 23h 59m", "↻ 12:44 on 28 Dec" or "↻ 12:44 PM on 28 Dec".
     private var resetWidth: CGFloat { countsRemaining ? (ClockStyle.system.uses24Hour ? 98 : 114) : 58 }
@@ -246,15 +259,15 @@ struct UsageCardView: View {
                 .help(summary.forecastHelp ?? forecast)
                 .accessibilityElement(children: .combine)
             } else if let hint = summary.hint {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 8.5, weight: .semibold))
-                    Text(hint.text).font(.system(size: 10, weight: .medium))
+                if hint.signsIn {
+                    Button { signIn(summary.provider) } label: { hintLabel(hint, "person.crop.circle", Theme.primaryText) }
+                        .buttonStyle(.plain)
+                        .help(hint.help)
+                } else {
+                    hintLabel(hint, "arrow.clockwise", Theme.secondaryText)
+                        .help(hint.help)
+                        .accessibilityElement(children: .combine)
                 }
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
-                .frame(height: metrics.usageRowHeight, alignment: .leading)
-                .help(hint.help)
-                .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 0)
         }
@@ -394,8 +407,8 @@ struct ExpandedContentView: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: metrics.contentTopGap)
             HStack(alignment: .top, spacing: 18) {
-                UsageCardView(summary: vm.claude, rows: content.usageRows, metrics: metrics)
-                UsageCardView(summary: vm.codex, rows: content.usageRows, metrics: metrics)
+                UsageCardView(summary: vm.claude, rows: content.usageRows, metrics: metrics, signIn: actions.signIn)
+                UsageCardView(summary: vm.codex, rows: content.usageRows, metrics: metrics, signIn: actions.signIn)
             }
             .frame(height: metrics.usageCardChrome + CGFloat(content.usageRows) * metrics.usageRowHeight, alignment: .top)
             .padding(.horizontal, 6)

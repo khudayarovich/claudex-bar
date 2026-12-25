@@ -62,6 +62,7 @@ When a limit is reached, the bar and the ring turn red and the session says why:
 - **Hover** over the island to open it: a usage bar for every limit window with its reset time, and each session with what it is doing right now — `Needs approval · Bash: rm -rf build`, `Running: npm test`, `Question: Deploy target`, `Waiting for you`. Each row shows how long the session has been in that state, and whether it runs in the desktop app or a terminal.
 - **Click** the island to keep it open; click anywhere else to close it.
 - **Click a session** to bring its app or terminal window to the front.
+- **Sign in** when the panel offers it, or in Settings under Accounts. That opens Claude Code's or Codex's own sign-in page in your browser.
 - **Right-click** the island (macOS) or use the **tray icon** (Windows) to pin it open, refresh, open Settings or quit.
 
 It also **pops out by itself** for a few seconds when something deserves a look, and stays put while your pointer is on it:
@@ -166,7 +167,7 @@ ClaudexBar is free, MIT-licensed, and built in the open by one person. It has no
 
 ClaudexBar reads the files Claude Code and Codex already keep up to date on your machine, and turns them into lamps. File-system events wake it the moment something changes, and every session is checked against the running processes, so a closed or crashed session disappears instead of lingering.
 
-**It is read-only toward both tools.** It installs no hooks and changes no settings. It never writes their files, databases or Keychain items, and never refreshes their logins: refresh tokens rotate, so refreshing one behind a tool's back would sign that tool out.
+**It is read-only toward both tools.** It installs no hooks and changes no settings. It never writes their files, databases or Keychain items, and never refreshes their logins itself: refresh tokens rotate, so refreshing one behind a tool's back would sign that tool out. When a login has expired, it asks the tool, which renews its own. **Sign in** runs `claude auth login` or `codex login`: the tool opens its own page and keeps the login, and ClaudexBar sees neither your password nor the new login.
 
 | What | Where it comes from |
 | --- | --- |
@@ -176,7 +177,7 @@ ClaudexBar reads the files Claude Code and Codex already keep up to date on your
 | Codex context size | The token counts and context window Codex writes to its session log |
 | Codex session state | Codex's session logs, `~/.codex/sessions/**/rollout-*.jsonl` (turn started, finished or aborted; pending questions; the latest command), plus which sessions a running `codex` process actually has open |
 | Codex session names | `~/.codex/state_*.sqlite`, opened read-only, and `session_index.jsonl` |
-| Claude usage | Anthropic's usage endpoint, `api.anthropic.com/api/oauth/usage`, with Claude Code's saved login (the macOS Keychain, or `~/.claude/.credentials.json`) while that login holds a valid token. Otherwise, the numbers the Claude desktop app saved in its `plan-usage-history.json` |
+| Claude usage | Anthropic's usage endpoint, `api.anthropic.com/api/oauth/usage`, with Claude Code's saved login (the macOS Keychain, or `~/.claude/.credentials.json`) while that login holds a valid token. When it has expired, Claude Code's own `/usage` command (`claude -p /usage`, which calls no model and renews the login), at most every 10 minutes. Otherwise, the numbers the Claude desktop app saved in its `plan-usage-history.json` |
 | Codex usage | ChatGPT's usage endpoint, `chatgpt.com/backend-api/wham/usage`, with the login in `~/.codex/auth.json`. Otherwise, the rate limits Codex writes into its session logs. On macOS, if the endpoint can't be used and Codex isn't running, ClaudexBar may start a short-lived read-only `codex app-server` to ask, at most every 30 minutes |
 
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected. On Windows, `~` is your user folder, and the Claude app's data is in `%APPDATA%\Claude`, or in its package folder under `%LOCALAPPDATA%\Packages` when the app is the Microsoft Store (MSIX) version.
@@ -241,7 +242,7 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 ## Known limitations
 
 - **Codex approvals aren't detected.** Codex doesn't record approval prompts anywhere ClaudexBar can read them, so a Codex session waiting for an approval still shows green. Codex questions are detected and turn the lamp red.
-- **Claude's numbers can be old if you only use the Claude app.** ClaudexBar then reads the numbers that app saves, and the app stops saving them a day after you last right-clicked its menu-bar icon (tray icon on Windows). After 20 minutes without a new one, ClaudexBar shows them in grey: `17%+` means at least that much, `—` means the window has started over since. Right-click that icon once and they're current again; a normal click only opens the app. Claude Code in a terminal doesn't need this while its own login is valid.
+- **Claude's numbers can be old if you use the Claude app and aren't signed in to Claude Code.** The app keeps its login to itself, so sign in once from ClaudexBar's panel. Until then, ClaudexBar reads the numbers that app saves, and the app stops saving them a day after you last right-clicked its menu-bar icon (tray icon on Windows). After 20 minutes without a new one, ClaudexBar shows them in grey: `17%+` means at least that much, `—` means the window has started over since. Right-click that icon once and they're current again; a normal click only opens the app.
 - **Claude reset times can be approximate.** When Claude Code's saved login has expired, the numbers come from the Claude app's saved history, which has no reset times. ClaudexBar then estimates the reset from that history and marks it `≈`, or leaves it out.
 - **A forecast is an estimate.** It assumes you keep going at the recent pace, so it moves when your pace does.
 - **Some context settings can't be seen.** ClaudexBar reads the auto-compact window from your own Claude Code settings. A size set in a project's settings, in a shell variable or with `--autocompact` isn't visible to it, so that session's meter can be off. The meter is empty right after a compaction, until the next reply.
@@ -255,9 +256,9 @@ A switch to yellow has to hold for 1.5 seconds before it shows, so a session mov
 
 **Which setups does it see?** Claude Code in a terminal or in the Claude desktop app's Code tab, and Codex in a terminal or in the Codex desktop app. They all keep the same files.
 
-**Can it sign me out of Claude Code or Codex?** No. It only reads their logins and never refreshes them. When a token expires, ClaudexBar uses the numbers already saved on disk until the tool refreshes its own login the next time you use it.
+**Can it sign me out of Claude Code or Codex?** No. It only reads their logins and never refreshes them itself. When one has expired, ClaudexBar asks Claude Code or Codex for the limits, and the tool renews its own login. Signing in from ClaudexBar replaces the login that tool had, just like signing in from a terminal.
 
-**Does checking usage count against my limits?** No. It only reads the usage endpoints; no model is ever called.
+**Does checking usage count against my limits?** No. It only reads the usage endpoints or runs Claude Code's `/usage` command; no model is ever called.
 
 **The island covers a menu bar item next to the notch.** Choose **Compact** ear width in Settings → Display, or show the island on another display.
 
@@ -322,7 +323,7 @@ Scripts/                 app bundling and icon generation
 
 Bug reports and pull requests are welcome. A few ground rules keep ClaudexBar trustworthy:
 
-- It stays **read-only** toward Claude Code and Codex: no hooks, no config edits, no token refreshes.
+- It stays **read-only** toward Claude Code and Codex: no hooks, no config edits, no token refreshes of its own.
 - Test fixtures use **fake values** only. Never commit real transcripts, tokens or account ids.
 - Run `make test`, and `make test-windows` for the port, before opening a pull request.
 

@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ClaudexBar.Core;
 
 namespace ClaudexBar.App;
 
@@ -51,7 +52,7 @@ internal sealed class AppSettings
 
 internal sealed class SettingsWindow : Window
 {
-    public SettingsWindow(AppSettings settings, UpdateMonitor updates, Action changed)
+    public SettingsWindow(AppSettings settings, UpdateMonitor updates, IslandViewModel vm, SignInMonitor signIns, Action changed)
     {
         Title = "ClaudexBar Settings";
         Width = 440;
@@ -101,12 +102,21 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Toggle("A limit looks set to run out before it resets", settings.PeekForecast, v => settings.PeekForecast = v));
         panel.Children.Add(Toggle("Play a sound when a session needs you", settings.Sound, v => settings.Sound = v));
 
+        panel.Children.Add(Header("Accounts"));
+        foreach (var p in ProviderInfo.All) panel.Children.Add(AccountRow(p, vm, signIns));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Opens Claude Code's or Codex's own sign-in page in your browser. The login is saved by that tool, for that tool, "
+                + "and replaces the one it had. ClaudexBar never sees your password.",
+            TextWrapping = TextWrapping.Wrap, Opacity = 0.6, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
+        });
+
         panel.Children.Add(Header("Usage limits"));
         panel.Children.Add(Toggle("Claude: ask Anthropic's usage API with Claude Code's login", settings.ClaudeUsageApi, v => settings.ClaudeUsageApi = v));
         panel.Children.Add(Toggle("Codex: ask ChatGPT's usage API with Codex's login", settings.CodexUsageApi, v => settings.CodexUsageApi = v));
         panel.Children.Add(new TextBlock
         {
-            Text = "Logins are only read, never refreshed or stored. Otherwise the numbers the Claude app and Codex already saved are used.",
+            Text = "When Claude Code's login has expired, Claude Code itself is asked, which renews it. Otherwise the numbers the Claude app and Codex already saved are used.",
             TextWrapping = TextWrapping.Wrap, Opacity = 0.6, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
         });
         panel.Children.Add(Header("Updates"));
@@ -135,5 +145,38 @@ internal sealed class SettingsWindow : Window
         });
         MaxHeight = Math.Max(400, (Screens.Primary?.WorkingArea.Height ?? 900) / (Screens.Primary?.Scaling ?? 1) - 60);
         Content = new ScrollViewer { Content = panel };
+    }
+
+    /// <summary>One tool's login: how it stands, and the button for the tool's own sign-in.</summary>
+    private Control AccountRow(Provider p, IslandViewModel vm, SignInMonitor signIns)
+    {
+        bool installed = SignIn.Program(p) is not null;
+        var status = new TextBlock { FontSize = 11, Opacity = 0.6, TextWrapping = TextWrapping.Wrap };
+        var button = new Button { VerticalAlignment = VerticalAlignment.Center };
+        void Update()
+        {
+            var s = vm.Summary(p);
+            bool waiting = signIns.IsWaiting(p);
+            status.Text = waiting ? "Finish signing in in your browser"
+                : signIns.Failure(p) ?? (!installed ? $"{p.ToolName()} isn't installed on this PC" : s.Login switch
+                {
+                    LoginState.SignedIn => s.Plan is { } plan ? $"Signed in · {plan}" : "Signed in",
+                    LoginState.SignInNeeded => "Not signed in, or the login has ended",
+                    _ => "Not checked yet",
+                });
+            button.Content = waiting ? "Cancel" : s.Login == LoginState.SignedIn ? "Sign in again…" : "Sign in…";
+            button.IsEnabled = installed || waiting;
+        }
+        button.Click += (_, _) => { if (signIns.IsWaiting(p)) signIns.Cancel(p); else signIns.Start(p); };
+        vm.Changed += Update;
+        signIns.Changed += Update;
+        Closed += (_, _) => { vm.Changed -= Update; signIns.Changed -= Update; };
+        Update();
+        DockPanel.SetDock(button, Dock.Right);
+        return new DockPanel
+        {
+            Margin = new Thickness(0, 3),
+            Children = { button, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = p.ToolName() }, status } } },
+        };
     }
 }

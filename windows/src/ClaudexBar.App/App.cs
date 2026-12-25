@@ -20,6 +20,7 @@ internal sealed class App : Application
     private IslandWindow? _island;
     private SettingsWindow? _settingsWindow;
     private UpdateMonitor? _updates;
+    private readonly SignInMonitor _signIns = new();
     private readonly NativeMenuItem _updateItem = new();
     private TrayIcon? _tray;
     private DispatcherTimer? _tick, _fullScreen;
@@ -59,6 +60,7 @@ internal sealed class App : Application
             OpenSettings: OpenSettings,
             Refresh: () => _feed?.RefreshNow(),
             OpenUpdate: updates.OpenPage,
+            SignIn: _signIns.Start,
             Quit: () => desktop.Shutdown());
         _island = new IslandWindow(_vm, _settings, actions, Options.ReduceMotion);
         _vm.Peek += events => Dispatcher.UIThread.Post(() =>
@@ -72,6 +74,19 @@ internal sealed class App : Application
         _feed = Options.Demo ? new DemoFeed(Options.DemoScenario) : new ClaudexEngine(_settings.ClaudeUsageApi, _settings.CodexUsageApi, UsageHistoryStore.Standard());
         _feed.SessionsChanged += s => Dispatcher.UIThread.Post(() => _vm.Apply(s));
         _feed.UsageChanged += u => Dispatcher.UIThread.Post(() => _vm.Apply(u));
+
+        // A demo never opens a real sign-in.
+        if (Options.Demo) _signIns.Run = async (_, cancel) => { await Task.Delay(-1, cancel).ContinueWith(_ => { }); return SignInOutcome.Cancelled; };
+        _vm.IsSigningIn = _signIns.IsWaiting;
+        _signIns.Changed += _vm.Tick;
+        _signIns.SignedIn += p =>
+        {
+            // Signing in here is how the user asks for the limits, so make sure they're asked for.
+            if (p == Provider.Claude) _settings.ClaudeUsageApi = true; else _settings.CodexUsageApi = true;
+            _settings.Save();
+            SettingsChanged();
+            (_feed as ClaudexEngine)?.DidSignIn(p);
+        };
 
         CreateTray(desktop);
         updates.Changed += () =>
@@ -90,7 +105,7 @@ internal sealed class App : Application
         _fullScreen.Start();
 
         if (Options.Present == "expanded") Dispatcher.UIThread.Post(() => _island.Present(IslandMode.Expanded, pinned: true), DispatcherPriority.Background);
-        desktop.Exit += (_, _) => { _feed.Dispose(); updates.Dispose(); _tray?.Dispose(); };
+        desktop.Exit += (_, _) => { _signIns.Dispose(); _feed.Dispose(); updates.Dispose(); _tray?.Dispose(); };
         base.OnFrameworkInitializationCompleted();
     }
 
@@ -109,7 +124,7 @@ internal sealed class App : Application
             _settingsWindow.Activate();
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings, _updates!, SettingsChanged);
+        _settingsWindow = new SettingsWindow(_settings, _updates!, _vm, _signIns, SettingsChanged);
         _settingsWindow.Show();
         _settingsWindow.Activate();
     }

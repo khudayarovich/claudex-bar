@@ -21,11 +21,12 @@ internal sealed record ProviderSummary(
     public string? ForecastHelp { get; init; }
     /// <summary>How to get current numbers, when these are old.</summary>
     public UsageHint? Hint { get; init; }
+    public LoginState Login { get; init; }
     public int Lines => Math.Max(1, Usage.Count) + (Forecast is null && Hint is null ? 0 : 1);
 
     public bool SameAs(ProviderSummary? o) =>
         o is not null && o.Provider == Provider && o.Lamps == Lamps && o.Counts == Counts && o.Ring == Ring &&
-        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Forecast == Forecast && o.Hint == Hint && o.Usage.SequenceEqual(Usage);
+        o.RingLevel == RingLevel && o.Plan == Plan && o.UsageNote == UsageNote && o.Forecast == Forecast && o.Hint == Hint && o.Login == Login && o.Usage.SequenceEqual(Usage);
 }
 
 internal sealed record ContextModel(string Text, double Fraction, bool IsHigh, string Help)
@@ -52,6 +53,8 @@ internal sealed class IslandViewModel
     /// <summary>A newer release of ClaudexBar.</summary>
     public AppVersion? Update { get; private set; }
     public LampPolicy Policy { get; set; } = LampPolicy.Default;
+    /// <summary>Whether a tool's sign-in page is open in the browser.</summary>
+    public Func<Provider, bool> IsSigningIn { get; set; } = _ => false;
 
     private SessionSnapshot _sessions = SessionSnapshot.Empty;
     private UsageSnapshot _usage = UsageSnapshot.Empty;
@@ -134,7 +137,8 @@ internal sealed class IslandViewModel
         {
             Forecast = soonest is null ? null : Formatters.ShortForecast(soonest, now),
             ForecastHelp = soonest is null ? null : Formatters.Forecast(soonest, now),
-            Hint = soonest is null ? u.Hint : null,
+            Hint = soonest is not null || u.Hint is null ? null : IsSigningIn(p) ? UsageHint.SigningIn(p) : u.Hint,
+            Login = u.Login,
         };
     }
 

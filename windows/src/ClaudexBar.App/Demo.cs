@@ -25,6 +25,7 @@ internal static class DemoScenarios
         "all-lit" => Usage(now, claude5h: 64, claudeWeek: 81, codexWeek: 44),
         "forecast" => Forecasts(now),
         "old" => Old(now),
+        "sign-in" => SignedOut(now),
         "extras" => Extras(now),
         _ => Usage(now),
     };
@@ -49,6 +50,21 @@ internal static class DemoScenarios
             {
                 Windows = u.Claude.Windows.Select((w, i) => (w with { ResetsAt = null, IsReset = i == 0 }).Outdated()).ToList(),
                 Status = new UsageStatus(UsageStatusKind.Stale, now.AddHours(-3)), Hint = ClaudeUsageProvider.OpenClaudeApp,
+            },
+        };
+    }
+
+    /// <summary>Claude's saved numbers are old and its login has ended; Codex was never signed in.</summary>
+    private static UsageSnapshot SignedOut(DateTimeOffset now)
+    {
+        var u = Old(now);
+        return u with
+        {
+            Claude = u.Claude with { Hint = UsageHint.SignIn(Provider.Claude), Login = LoginState.SignInNeeded },
+            Codex = ProviderUsage.Empty(Provider.Codex) with
+            {
+                Status = new UsageStatus(UsageStatusKind.Unavailable, Reason: "Codex login not found"),
+                Hint = UsageHint.SignIn(Provider.Codex), Login = LoginState.SignInNeeded,
             },
         };
     }

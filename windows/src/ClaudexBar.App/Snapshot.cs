@@ -25,6 +25,7 @@ internal static class SnapshotRenderer
             ("peek-forecast", "forecast", IslandMode.Peek,
                 new PeekEvent("f", PeekKind.Forecast, Provider.Claude, LampColor.Yellow, "Claude 5h runs out around 15:40", "at this pace", null, now)),
             ("expanded-old-usage", "old", IslandMode.Expanded, null),
+            ("expanded-sign-in", "sign-in", IslandMode.Expanded, null),
             ("expanded-forecast", "forecast", IslandMode.Expanded, null),
             ("expanded-mixed", "mixed", IslandMode.Expanded, null),
             ("expanded-limits", "limits", IslandMode.Expanded, null),
@@ -38,7 +39,7 @@ internal static class SnapshotRenderer
             vm.Apply(new SessionSnapshot(now, DemoScenarios.Sessions(c.Scenario, now)));
             vm.Apply(DemoScenarios.Usage(c.Scenario, now));
             if (c.Scenario == "forecast") vm.SetUpdate(new AppVersion(0, 4, 0));
-            var window = new IslandWindow(vm, new AppSettings(), new IslandActions(_ => { }, () => { }, () => { }, () => { }, () => { }),
+            var window = new IslandWindow(vm, new AppSettings(), new IslandActions(_ => { }, () => { }, () => { }, () => { }, _ => { }, () => { }),
                 reduceMotion: true, snapshot: true);
             if (c.Peek is { } p) window.Enqueue([p]);
             else if (c.Mode == IslandMode.Expanded) window.Present(IslandMode.Expanded, pinned: true);
@@ -77,6 +78,30 @@ internal static class SnapshotRenderer
             host.Close();
             window.Close();
         }
-        Console.WriteLine($"SNAPSHOTS {cases.Length} written to {dir}");
+        Settings(dir, now);
+        Console.WriteLine($"SNAPSHOTS {cases.Length + 1} written to {dir}");
+    }
+
+    /// <summary>The whole settings window at once, however long it is.</summary>
+    private static void Settings(string dir, DateTimeOffset now)
+    {
+        var vm = new IslandViewModel();
+        vm.Apply(DemoScenarios.Usage("sign-in", now));
+        var settings = new AppSettings();
+        using var updates = new UpdateMonitor(settings, new LiveHttp());
+        using var signIns = new SignInMonitor();
+        var window = new SettingsWindow(settings, updates, vm, signIns, () => { })
+        {
+            SystemDecorations = SystemDecorations.None, ShowInTaskbar = false, ShowActivated = false, Position = new PixelPoint(-30000, -30000),
+        };
+        window.Show();
+        window.UpdateLayout();
+        var panel = (Panel)((ScrollViewer)window.Content!).Content!;
+        panel.Background = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));   // the text is white
+        var size = panel.Bounds.Size;
+        using var bitmap = new RenderTargetBitmap(new PixelSize((int)(size.Width * 2), (int)(size.Height * 2)), new Vector(192, 192));
+        bitmap.Render(panel);
+        bitmap.Save(Path.Combine(dir, "settings.png"));
+        window.Close();
     }
 }

@@ -564,9 +564,17 @@ public sealed class ClaudeUsageProvider : IDisposable
     private int? _parkedFingerprint;
     private ProviderUsage? _last;
     private Timer? _timer;
+    private readonly ClaudeCodeTool _claudeCode;
+    private LoginState _login;
+    private DateTimeOffset _nextClaudeCodeAttempt = DateTimeOffset.MinValue;
+    /// <summary>Claude Code is a whole program to start, so it's asked less often than the API.</summary>
+    private static readonly TimeSpan ClaudeCodeInterval = TimeSpan.FromMinutes(10);
+    private volatile bool _signedIn;
 
-    public ClaudeUsageProvider(ClaudePaths paths, IHttp http, Func<DateTimeOffset>? clock = null)
+    /// <param name="claudeCode">Asked when the saved login has expired; none by default.</param>
+    public ClaudeUsageProvider(ClaudePaths paths, IHttp http, Func<DateTimeOffset>? clock = null, ClaudeCodeTool? claudeCode = null)
     {
+        _claudeCode = claudeCode ?? ClaudeCodeTool.None;
         _paths = paths;
         _http = http;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
@@ -594,11 +602,48 @@ public sealed class ClaudeUsageProvider : IDisposable
                 _problem = null;
                 _lastAttempt = DateTimeOffset.MinValue;
             }
+            if (_signedIn)
+            {
+                // Ask again at once, whatever went wrong before.
+                _signedIn = false;
+                _parkedFingerprint = null;
+                _nextAttempt = _lastAttempt = _nextClaudeCodeAttempt = DateTimeOffset.MinValue;
+                _backoff.Succeeded();
+                _login = LoginState.Unknown;
+            }
             var interval = force ? TimeSpan.FromSeconds(60) : PollInterval;
             if (UseApi && now >= _nextAttempt && now - _lastAttempt >= interval) await FetchApiAsync(now).ConfigureAwait(false);
             Emit();
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>The user signed in to Claude Code.</summary>
+    public Task DidSignInAsync()
+    {
+        _signedIn = true;
+        return TickAsync(true);
+    }
+
+    /// <summary>The saved login can't be used as it is. Only Claude Code may renew it, which it does when asked for
+    /// the limits. After that the API works again for some hours.</summary>
+    private async Task AskClaudeCodeAsync(DateTimeOffset now)
+    {
+        if (now < _nextClaudeCodeAttempt || !_claudeCode.IsInstalled()) return;
+        var answer = await _claudeCode.ReadUsage().ConfigureAwait(false);
+        if (!UseApi) return;   // switched off while it was running
+        if (answer.Limits is { } reading)
+        {
+            (_api, _problem, _login) = (reading, null, LoginState.SignedIn);
+            _nextClaudeCodeAttempt = now + ClaudeCodeInterval;
+        }
+        else if (answer.Answered)
+        {
+            // Until the login changes, asking again gives the same answer.
+            _login = LoginState.SignInNeeded;
+            _nextClaudeCodeAttempt = now.AddHours(6);
+        }
+        else _nextClaudeCodeAttempt = now.AddMinutes(30);
     }
 
     private TimeSpan PollInterval => Active ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(600);
@@ -640,15 +685,22 @@ public sealed class ClaudeUsageProvider : IDisposable
             _credStat = cst;
             _credential = FileReading.ReadAll(_paths.CredentialsFile, 64 * 1024) is { } raw ? ClaudeCredential.Parse(raw) : null;
             _parkedFingerprint = null;
+            _nextClaudeCodeAttempt = DateTimeOffset.MinValue;
         }
         if (_credential is null)
         {
+            _login = LoginState.SignInNeeded;
             // Claude Code inside the Claude app signs in through the app and keeps no login file.
             _problem = _paths.DesktopAppPresent ? "Waiting for the Claude app's usage numbers" : "Claude Code login not found";
             return;
         }
-        if (_parkedFingerprint == _credential.Token.Fingerprint) return;
-        if (!_credential.IsUsable(now)) { _problem = "Claude Code login expired — using the Claude app's numbers"; return; }
+        if (_parkedFingerprint == _credential.Token.Fingerprint) { await AskClaudeCodeAsync(now).ConfigureAwait(false); return; }
+        if (!_credential.IsUsable(now))
+        {
+            _problem = "Claude Code login expired";
+            await AskClaudeCodeAsync(now).ConfigureAwait(false);
+            return;
+        }
         if (ClaudeUsageParser.PlanLabel(_credential.SubscriptionType, _credential.RateLimitTier) is { } p) _credentialPlan = p;
         var headers = _credential.Token.WithValue(token => new Dictionary<string, string>
         {
@@ -663,12 +715,13 @@ public sealed class ClaudeUsageProvider : IDisposable
         switch (result?.Status)
         {
             case 200:
-                if (ClaudeUsageParser.ParseOAuth(result.Body, _clock()) is { } reading) { _api = reading; _problem = null; _backoff.Succeeded(); }
+                if (ClaudeUsageParser.ParseOAuth(result.Body, _clock()) is { } reading) { _api = reading; _problem = null; _login = LoginState.SignedIn; _backoff.Succeeded(); }
                 else { _problem = "Unexpected usage response"; _nextAttempt = now.AddMinutes(30); }
                 break;
             case 401 or 403:
                 _parkedFingerprint = _credential.Token.Fingerprint;
                 _problem = "Claude Code login rejected";
+                await AskClaudeCodeAsync(now).ConfigureAwait(false);
                 break;
             case 429:
                 result!.Headers.TryGetValue("retry-after", out var ra);
@@ -697,7 +750,8 @@ public sealed class ClaudeUsageProvider : IDisposable
         {
             // Two missed polls, whatever the current polling pace is.
             // The Claude app saves its numbers every 15 minutes at most.
-            var staleAfter = n == _api?.ObservedAt ? 2 * PollInterval : TimeSpan.FromMinutes(20);
+            var staleAfter = n != _api?.ObservedAt ? TimeSpan.FromMinutes(20)
+                : 2 * (_api.Source == UsageSource.ClaudeCode && ClaudeCodeInterval > PollInterval ? ClaudeCodeInterval : PollInterval);
             status = now - n > staleAfter ? new UsageStatus(UsageStatusKind.Stale, n) : UsageStatus.Ok;
             // Usage goes on elsewhere without a trace here, so an old number is not the current one.
             if (status.Kind == UsageStatusKind.Stale) windows = windows.Select(w => w.Outdated()).ToList();
@@ -706,7 +760,10 @@ public sealed class ClaudeUsageProvider : IDisposable
         var usage = new ProviderUsage(Provider.Claude, _credentialPlan ?? _accountPlan, windows, windows.Any(w => (w.UsedPercent ?? 0) >= 100), status, newest)
         {
             AccountTag = UsageHistory.TagFor(_organization),
-            Hint = status.Kind != UsageStatusKind.Ok && _paths.DesktopAppPresent ? OpenClaudeApp : null,
+            Login = _login,
+            Hint = status.Kind == UsageStatusKind.Ok ? null
+                : UseApi && _login == LoginState.SignInNeeded && _claudeCode.IsInstalled() ? UsageHint.SignIn(Provider.Claude)
+                : _paths.DesktopAppPresent ? OpenClaudeApp : null,
         };
         if (usage.SameAs(_last)) return;
         _last = usage;
@@ -745,8 +802,14 @@ public sealed class CodexUsageProvider : IDisposable
     private ProviderUsage? _last;
     private Timer? _timer;
 
-    public CodexUsageProvider(CodexPaths paths, IHttp http, Func<DateTimeOffset>? clock = null)
+    private readonly Func<bool> _canSignIn;
+    private LoginState _login;
+    private volatile bool _signedIn;
+
+    /// <param name="canSignIn">Whether Codex is there to sign in with; no by default.</param>
+    public CodexUsageProvider(CodexPaths paths, IHttp http, Func<DateTimeOffset>? clock = null, Func<bool>? canSignIn = null)
     {
+        _canSignIn = canSignIn ?? (() => false);
         _paths = paths;
         _http = http;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
@@ -784,6 +847,16 @@ public sealed class CodexUsageProvider : IDisposable
                 _problem = null;
                 _lastAttempt = DateTimeOffset.MinValue;
             }
+            if (_signedIn)
+            {
+                // Ask again at once, whatever went wrong before.
+                _signedIn = false;
+                _rejectedAuthStamp = null;
+                _problem = null;
+                _nextAttempt = _lastAttempt = DateTimeOffset.MinValue;
+                _backoff.Succeeded();
+                _login = LoginState.Unknown;
+            }
             var interval = force ? TimeSpan.FromSeconds(60) : Active ? TimeSpan.FromSeconds(300) : TimeSpan.FromSeconds(600);
             if (UseApi && now >= _nextAttempt && now - _lastAttempt >= interval) await FetchAsync(now).ConfigureAwait(false);
             Emit();
@@ -791,10 +864,23 @@ public sealed class CodexUsageProvider : IDisposable
         finally { _gate.Release(); }
     }
 
+    /// <summary>The user signed in to Codex.</summary>
+    public Task DidSignInAsync()
+    {
+        _signedIn = true;
+        return TickAsync(true);
+    }
+
     private async Task FetchAsync(DateTimeOffset now)
     {
         _lastAttempt = now;
         var auth = CodexAuth.Load(_paths.AuthFile);
+        if (auth is null)
+        {
+            _login = LoginState.SignInNeeded;
+            _problem = "Codex login not found";
+            return;
+        }
         var stamp = FileReading.Stat(_paths.AuthFile)?.Modified;
         if (auth is not { UsesChatGpt: true, AccessToken: { IsEmpty: false } token } || (auth.ExpiresAt is { } exp && exp <= now.AddSeconds(60))
             || (_rejectedAuthStamp is not null && _rejectedAuthStamp == stamp))
@@ -819,6 +905,7 @@ public sealed class CodexUsageProvider : IDisposable
                 {
                     lock (_observations) _observations[UsageSource.CodexWham] = obs;
                     _accountId = auth.AccountId;
+                    _login = LoginState.SignedIn;
                     _backoff.Succeeded();
                     _problem = null;
                 }
@@ -826,6 +913,7 @@ public sealed class CodexUsageProvider : IDisposable
                 break;
             case 401 or 403:
                 _rejectedAuthStamp = stamp;
+                _login = LoginState.SignInNeeded;
                 _problem = "Codex login rejected";
                 break;
             case 429:
@@ -857,7 +945,10 @@ public sealed class CodexUsageProvider : IDisposable
         }
         else status = UsageStatus.Ok;
         var usage = new ProviderUsage(Provider.Codex, plan, windows, reached, status, newest)
-            { Notes = notes, AccountTag = UsageHistory.TagFor(_accountId) };
+        {
+            Notes = notes, AccountTag = UsageHistory.TagFor(_accountId), Login = _login,
+            Hint = status.Kind != UsageStatusKind.Ok && UseApi && _login == LoginState.SignInNeeded && _canSignIn() ? UsageHint.SignIn(Provider.Codex) : null,
+        };
         lock (_observations)
         {
             if (usage.SameAs(_last)) return;
@@ -900,8 +991,8 @@ public sealed class ClaudexEngine : IStatusFeed
         var http = new LiveHttp();
         _claude = new ClaudeSessionSource(ClaudePaths.Standard(), inspector);
         _codex = new CodexSessionSource(CodexPaths.Standard(), inspector);
-        _claudeUsage = new ClaudeUsageProvider(ClaudePaths.Standard(), http) { UseApi = claudeUsageApi };
-        _codexUsage = new CodexUsageProvider(CodexPaths.Standard(), http) { UseApi = codexUsageApi };
+        _claudeUsage = new ClaudeUsageProvider(ClaudePaths.Standard(), http, claudeCode: ClaudeCodeTool.Live(ClaudePaths.Standard())) { UseApi = claudeUsageApi };
+        _codexUsage = new CodexUsageProvider(CodexPaths.Standard(), http, canSignIn: () => ToolLocator.FindCodex() is not null) { UseApi = codexUsageApi };
         _claude.Changed += Ingest;
         _codex.Changed += Ingest;
         _codex.RateLimitsObserved += _codexUsage.Ingest;
@@ -916,6 +1007,10 @@ public sealed class ClaudexEngine : IStatusFeed
         _codexUsage.UseApi = codex;
         RefreshNow();
     }
+
+    /// <summary>The user signed in to a tool: read its limits at once.</summary>
+    public void DidSignIn(Provider p) =>
+        Task.Run(() => p == Provider.Claude ? _claudeUsage.DidSignInAsync() : _codexUsage.DidSignInAsync());
 
     public void Start()
     {

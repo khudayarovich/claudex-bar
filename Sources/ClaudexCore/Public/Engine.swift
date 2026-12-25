@@ -64,7 +64,7 @@ public actor ClaudexEngine: StatusFeed {
             paths: configuration.claudePaths, fs: fs, http: http,
             credentials: ClaudeCredentialReader(service: configuration.claudePaths.keychainService,
                                                 claudeHome: configuration.claudePaths.home, fs: fs),
-            options: claudeOptions)
+            claudeCode: .live(paths: configuration.claudePaths, fs: fs), options: claudeOptions)
         var codexOptions = CodexUsageProvider.Options()
         codexOptions.useAPI = configuration.codexUsageAPI
         codexOptions.useAppServerFallback = configuration.codexAppServerFallback
@@ -125,6 +125,13 @@ public actor ClaudexEngine: StatusFeed {
     public func refreshNow() async { await panelDidExpand() }
 
     public func systemDidWake() async { await panelDidExpand() }
+
+    public func didSignIn(_ provider: Provider) async {
+        switch provider {
+        case .claude: await claudeUsage.didSignIn()
+        case .codex: await codexUsage.didSignIn()
+        }
+    }
 
     public func setUsageAPIs(claude: Bool, codex: Bool) async {
         await claudeUsage.setUseAPI(claude)

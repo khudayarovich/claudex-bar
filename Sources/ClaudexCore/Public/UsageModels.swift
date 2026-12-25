@@ -1,11 +1,12 @@
 import Foundation
 
 public enum UsageSource: String, Sendable, Hashable {
-    case claudeOAuthAPI, claudeDesktopCache, codexWham, codexAppServer, codexRollout, demo
+    case claudeOAuthAPI, claudeCode, claudeDesktopCache, codexWham, codexAppServer, codexRollout, demo
 
     public var displayName: String {
         switch self {
         case .claudeOAuthAPI: return "Anthropic API"
+        case .claudeCode: return "Claude Code"
         case .claudeDesktopCache: return "Claude app"
         case .codexWham: return "ChatGPT API"
         case .codexAppServer: return "Codex app-server"
@@ -130,11 +131,30 @@ public struct UsageNote: Sendable, Hashable, Identifiable {
 public struct UsageHint: Sendable, Hashable {
     public var text: String
     public var help: String
+    /// Clicking the hint starts the tool's own sign-in.
+    public var signsIn: Bool
 
-    public init(text: String, help: String) {
+    public init(text: String, help: String, signsIn: Bool = false) {
         self.text = text
         self.help = help
+        self.signsIn = signsIn
     }
+
+    public static func signIn(_ provider: Provider) -> UsageHint {
+        let tool = provider.toolName
+        return UsageHint(text: "Sign in to \(tool) to see your limits",
+                         help: "Opens \(tool)'s own sign-in page in your browser. ClaudexBar never sees your password", signsIn: true)
+    }
+
+    public static func signingIn(_ provider: Provider) -> UsageHint {
+        UsageHint(text: "Finish signing in in your browser",
+                  help: "\(provider.toolName) is waiting for you to sign in. You can cancel it in Settings, under Accounts")
+    }
+}
+
+/// Whether the tool's saved login can be used to read the limits.
+public enum LoginState: Sendable, Hashable {
+    case unknown, signedIn, signInNeeded
 }
 
 public enum UsageStatus: Sendable, Hashable {
@@ -154,6 +174,7 @@ public struct ProviderUsage: Sendable, Hashable {
     public var notes: [UsageNote] = []
     /// What the user can do to get current numbers, when the ones here are old or missing.
     public var hint: UsageHint? = nil
+    public var login = LoginState.unknown
     /// Tells accounts apart without naming them, so one account's pace isn't applied to another.
     public var accountTag: String?
 

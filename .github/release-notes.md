@@ -3,13 +3,15 @@ Live status and usage limits for **Claude Code** and **OpenAI Codex**: a traffic
 - 🟢 working · 🟡 finished, waiting for your next prompt · 🔴 needs approval or an answer, or blocked
 - Hover to expand: a usage bar and reset time for every limit, and every session with what it's doing and how full its context is
 - Pops out briefly when a session needs you, a long turn finishes, or usage crosses 80 % / 100 %
-- Read-only: installs no hooks, changes no Claude/Codex settings, never refreshes your logins
+- Read-only: installs no hooks, changes no Claude/Codex settings, never sees your passwords
 
 ### New in 0.3.1
 
 - **Codex's bars start full and drain, as in the Codex app.** They now match the number next to them: `68% left` is a bar about two thirds full. At 0 % left the empty bar turns dark red.
+- **Sign in from ClaudexBar.** When your limits can't be read, the panel offers to sign in to Claude Code or Codex. It opens the tool's own sign-in page in your browser, and ClaudexBar never sees your password. There's also an Accounts section in Settings.
+- **Claude's limits stay current.** When Claude Code's login has expired, ClaudexBar now asks Claude Code itself, which renews it.
 - **Much lighter on the battery.** The lamps used to pulse the whole time an agent worked, which kept the display system busy. Now they pulse for a few seconds after a change and then stay lit.
-- **Old Claude numbers are no longer shown as current.** If you only use the Claude app, it stops saving its usage numbers a day after you last right-clicked its menu-bar icon (tray icon on Windows). ClaudexBar now shows old numbers in grey, as `17%+` or `—`, and tells you to right-click that icon to update them.
+- **Old Claude numbers are no longer shown as current.** If you only use the Claude app, it stops saving its usage numbers a day after you last right-clicked its menu-bar icon (tray icon on Windows). ClaudexBar now shows old numbers in grey, as `17%+` or `—`, and offers to sign in instead.
 
 ### New in 0.3.0
 

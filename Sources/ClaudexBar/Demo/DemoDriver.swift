@@ -62,7 +62,7 @@ nonisolated enum DemoScenarios {
         switch name {
         case "single-green":
             return [session("a", .claude, .working, "claudex-bar", "Running Bash: swift build", ago: 95, now: now)]
-        case "mixed", "forecast", "old":
+        case "mixed", "forecast", "old", "sign-in":
             return [
                 session("a", .claude, .working, "claudex-bar", "Editing IslandView.swift", ago: 312, now: now, context: 86),
                 session("b", .claude, .needsAttention(.approval(tool: "Bash", detail: "rm -rf .build")), "api-server",
@@ -127,6 +127,15 @@ nonisolated enum DemoScenarios {
             }
             u.claude.status = .stale(since: now.addingTimeInterval(-3 * 3600))
             u.claude.hint = ClaudeUsageProvider.openClaudeApp
+            return u
+        case "sign-in":
+            // Claude's saved numbers are old and its login has ended; Codex was never signed in.
+            var u = usage(for: "old", now: now)
+            u.claude.hint = .signIn(.claude)
+            u.claude.login = .signInNeeded
+            u.codex = ProviderUsage(provider: .codex, status: .unavailable("Codex login not found"))
+            u.codex.hint = .signIn(.codex)
+            u.codex.login = .signInNeeded
             return u
         default: return usage(now: now)
         }

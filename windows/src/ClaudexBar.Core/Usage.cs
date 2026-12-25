@@ -102,10 +102,14 @@ public static class ClaudeUsageParser
 {
     public static ClaudeUsageReading? ParseOAuth(byte[] data, DateTimeOffset observedAt)
     {
-        if (Json.Parse(data) is not JsonObject root) return null;
+        return Json.Parse(data) is JsonObject root ? Parse(root, observedAt, UsageSource.ClaudeOAuthApi) : null;
+    }
+
+    internal static ClaudeUsageReading Parse(JsonObject root, DateTimeOffset observedAt, UsageSource source)
+    {
         var windows = new List<UsageWindow>();
         UsageWindow W(string id, WindowKind kind, string label, double pct, DateTimeOffset? resets, TimeSpan? duration) =>
-            new(id, kind, label, pct, resets, duration, UsageSource.ClaudeOAuthApi, observedAt);
+            new(id, kind, label, pct, resets, duration, source, observedAt);
         foreach (var row in root.Arr("limits") ?? [])
         {
             if ((row.Num("percent") ?? row.Num("utilization")) is not { } pct) continue;
@@ -144,7 +148,7 @@ public static class ClaudeUsageParser
                 windows.Add(W(id, kind, label, u, TimeParsing.Flexible(root.Get(key).Get("resets_at")), dur));
             }
         }
-        return new ClaudeUsageReading(windows, observedAt, UsageSource.ClaudeOAuthApi);
+        return new ClaudeUsageReading(windows, observedAt, source);
     }
 
     /// <summary>Claude desktop's plan-usage-history.json (percentages only, with reset estimates).</summary>

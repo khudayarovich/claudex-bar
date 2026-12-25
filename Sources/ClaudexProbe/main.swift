@@ -105,7 +105,7 @@ enum SessionsCommand {
 
 enum UsageCommand {
     static func describe(_ u: ProviderUsage) -> String {
-        var out = "\(u.provider.displayName) plan=\(u.plan ?? "-") status=\(u.status) limitReached=\(u.limitReached)"
+        var out = "\(u.provider.displayName) plan=\(u.plan ?? "-") status=\(u.status) limitReached=\(u.limitReached) login=\(u.login) hint=\(u.hint?.text ?? "-")"
         for w in u.windows {
             let pct = Formatters.usage(w, u.provider)
             let reset = Formatters.reset(w, u.provider, now: Date()) ?? "reset time unknown"

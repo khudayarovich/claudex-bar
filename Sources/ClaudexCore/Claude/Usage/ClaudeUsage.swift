@@ -74,27 +74,42 @@ public actor ClaudeCredentialReader {
     private var retryAt: Date?
     private var failures = 0
     private let fs: FileSystemReading
+    /// Runs macOS's own `security` tool; replaced in tests.
+    private let security: @Sendable ([String]) async -> CommandRunner.Output?
 
     public init(service: String = "Claude Code-credentials", account: String = NSUserName(),
-                claudeHome: String = Paths.join(NSHomeDirectory(), ".claude"), fs: FileSystemReading = LiveFileSystem()) {
+                claudeHome: String = Paths.join(NSHomeDirectory(), ".claude"), fs: FileSystemReading = LiveFileSystem(),
+                security: @escaping @Sendable ([String]) async -> CommandRunner.Output? = { await CommandRunner.run("/usr/bin/security", $0) }) {
+        self.security = security
         self.service = service
         self.account = account
         self.credentialsFile = Paths.join(claudeHome, ".credentials.json")
         self.fs = fs
     }
 
-    /// Returns the current credential and whether it changed since the last call.
-    public func current() async -> (credential: ClaudeCredential?, changed: Bool) {
-        let attrs = await CommandRunner.run("/usr/bin/security", ["find-generic-password", "-s", service, "-a", account])
+    /// A login that is there but can't be read is not the same as none: Claude Code can still use it.
+    public struct Lookup: Sendable {
+        public var credential: ClaudeCredential?
+        /// Since the last call.
+        public var changed: Bool
+        public var unreadable = false
+    }
+
+    /// `security` exits with this when there is no such item.
+    private static let notFound: Int32 = 44
+
+    public func current() async -> Lookup {
+        let attrs = await security(["find-generic-password", "-s", service, "-a", account])
         if let attrs, attrs.status == 0 {
             let stamp = ClaudeCredentialParser.modificationStamp(String(decoding: attrs.stdout, as: UTF8.self))
             // Unchanged item: reuse the last result (even "no usable token") without reading the secret.
             if let stamp {
                 if stamp != lastStamp { failures = 0 }
-                if stamp == lastStamp, retryAt.map({ Date() < $0 }) ?? true { return (cached, false) }
+                if stamp == lastStamp, retryAt.map({ Date() < $0 }) ?? true {
+                    return Lookup(credential: cached, changed: false, unreadable: failures > 0)
+                }
             }
-            let secret = await CommandRunner.run("/usr/bin/security",
-                                                 ["find-generic-password", "-s", service, "-a", account, "-w"])
+            let secret = await security(["find-generic-password", "-s", service, "-a", account, "-w"])
             let parsed = secret.flatMap { $0.status == 0 ? ClaudeCredentialParser.parse($0.stdout) : nil }
             if secret?.status == 0 {
                 failures = 0
@@ -103,16 +118,16 @@ public actor ClaudeCredentialReader {
                 failures += 1
                 retryAt = failures <= 3 ? Date().addingTimeInterval(1800) : nil
             }
-            let changed = parsed != cached
+            let changed = parsed != cached || stamp != lastStamp
             lastStamp = stamp
             cached = parsed
-            return (parsed, changed)
+            return Lookup(credential: parsed, changed: changed, unreadable: failures > 0)
         }
         // No Keychain item: some setups keep a plaintext credentials file.
         let parsed = fs.readAll(credentialsFile, maxBytes: 64 * 1024).flatMap(ClaudeCredentialParser.parse)
         let changed = parsed != cached
         cached = parsed
-        return (parsed, changed)
+        return Lookup(credential: parsed, changed: changed, unreadable: parsed == nil && attrs?.status != Self.notFound)
     }
 }
 
@@ -129,6 +144,15 @@ public enum ClaudeUsageParser {
     /// legacy `five_hour` / `seven_day[_model]` keys.
     public static func parseOAuth(_ data: Data, observedAt: Date) -> ClaudeUsageReading? {
         guard let root = try? JSONDecoder().decode(JSONValue.self, from: data), root.object != nil else { return nil }
+        return parse(root, observedAt: observedAt, source: .claudeOAuthAPI)
+    }
+
+    static func parse(_ root: JSONValue, observedAt: Date, source: UsageSource) -> ClaudeUsageReading {
+        func window(_ id: String, _ kind: WindowKind, _ label: String, _ percent: Double, _ resets: Date?,
+                    _ duration: TimeInterval?, _ at: Date) -> UsageWindow {
+            UsageWindow(id: id, kind: kind, label: label, usedPercent: percent, resetsAt: resets,
+                        windowDuration: duration, source: source, fetchedAt: at)
+        }
         var windows: [UsageWindow] = []
         for row in root["limits"]?.array ?? [] {
             guard let percent = row["percent"]?.double ?? row["utilization"]?.double else { continue }
@@ -169,13 +193,7 @@ public enum ClaudeUsageParser {
                 windows.append(window(id, kind, label, u, TimeParsing.flexible(w["resets_at"]), duration, observedAt))
             }
         }
-        return ClaudeUsageReading(windows: windows, observedAt: observedAt, source: .claudeOAuthAPI)
-    }
-
-    private static func window(_ id: String, _ kind: WindowKind, _ label: String, _ percent: Double, _ resets: Date?,
-                               _ duration: TimeInterval?, _ at: Date) -> UsageWindow {
-        UsageWindow(id: id, kind: kind, label: label, usedPercent: percent, resetsAt: resets,
-                    windowDuration: duration, source: .claudeOAuthAPI, fetchedAt: at)
+        return ClaudeUsageReading(windows: windows, observedAt: observedAt, source: source)
     }
 
     /// Claude desktop's `plan-usage-history.json`: `{version, samples:[{t, org, u:{fh,sd,so,sn,…}}]}`
@@ -279,6 +297,8 @@ public actor ClaudeUsageProvider {
         public var idleInterval: TimeInterval = 600
         public var cacheCheckInterval: TimeInterval = 60
         public var minimumInterval: TimeInterval = 60
+        /// Claude Code is a whole program to start, so it's asked less often than the API.
+        public var claudeCodeInterval: TimeInterval = 600
         public init() {}
     }
 
@@ -286,6 +306,7 @@ public actor ClaudeUsageProvider {
     private let fs: FileSystemReading
     private let http: HTTPClient
     private let credentials: ClaudeCredentialReader
+    private let claudeCode: ClaudeCodeTool
     private let clock: @Sendable () -> Date
     private var options: Options
 
@@ -302,6 +323,8 @@ public actor ClaudeUsageProvider {
     private var lastAPIAttempt: Date = .distantPast
     private var parkedFingerprint: Int?
     private var apiProblem: String?
+    private var login = LoginState.unknown
+    private var nextClaudeCodeAttempt: Date = .distantPast
     private var userAgentVersion = "2.1.280"
     private var active = true
     private var loop: Task<Void, Never>?
@@ -309,11 +332,12 @@ public actor ClaudeUsageProvider {
 
     public init(paths: ClaudePaths = .standard(), fs: FileSystemReading = LiveFileSystem(),
                 http: HTTPClient = URLSessionHTTPClient(), credentials: ClaudeCredentialReader = ClaudeCredentialReader(),
-                options: Options = Options(), clock: @escaping @Sendable () -> Date = { Date() }) {
+                claudeCode: ClaudeCodeTool = .none, options: Options = Options(), clock: @escaping @Sendable () -> Date = { Date() }) {
         self.paths = paths
         self.fs = fs
         self.http = http
         self.credentials = credentials
+        self.claudeCode = claudeCode
         self.options = options
         self.clock = clock
         (updates, continuation) = AsyncStream.makeStream(of: ProviderUsage.self, bufferingPolicy: .bufferingNewest(1))
@@ -362,6 +386,17 @@ public actor ClaudeUsageProvider {
         await tick(forceAPI: force)
     }
 
+    /// The user signed in: ask again at once, whatever went wrong before.
+    public func didSignIn() async {
+        parkedFingerprint = nil
+        nextAPIAttempt = .distantPast
+        lastAPIAttempt = .distantPast
+        nextClaudeCodeAttempt = .distantPast
+        backoff.succeeded()
+        login = .unknown
+        await tick(forceAPI: true)
+    }
+
     private func tick(forceAPI: Bool) async {
         readCache()
         let now = clock()
@@ -404,18 +439,31 @@ public actor ClaudeUsageProvider {
 
     private func fetchAPI(now: Date) async {
         lastAPIAttempt = now
-        let (credential, changed) = await credentials.current()
-        guard let credential else {
+        let lookup = await credentials.current()
+        if lookup.changed {
+            parkedFingerprint = nil
+            nextClaudeCodeAttempt = .distantPast
+        }
+        if lookup.unreadable {
+            apiProblem = "Claude Code login couldn't be read"
+            await askClaudeCode(now: now)
+            return
+        }
+        guard let credential = lookup.credential else {
             // Claude Code inside the Claude app signs in through the app and keeps no login of its own.
+            login = .signInNeeded
             apiProblem = fs.stat(paths.desktopSupport)?.isDirectory == true
                 ? "Waiting for the Claude app's usage numbers"
                 : "Claude Code login not found"
             return
         }
-        if changed { parkedFingerprint = nil }
-        if let parked = parkedFingerprint, parked == credential.token.fingerprint { return }
+        if let parked = parkedFingerprint, parked == credential.token.fingerprint {
+            await askClaudeCode(now: now)
+            return
+        }
         guard credential.isUsable(now: now) else {
-            apiProblem = "Claude Code login expired — using the Claude app's numbers"
+            apiProblem = "Claude Code login expired"
+            await askClaudeCode(now: now)
             return
         }
         if let p = ClaudeUsageParser.planLabel(subscriptionType: credential.subscriptionType, tier: credential.rateLimitTier) {
@@ -438,6 +486,7 @@ public actor ClaudeUsageProvider {
             if let reading = ClaudeUsageParser.parseOAuth(response.body, observedAt: clock()) {
                 apiReading = reading
                 apiProblem = nil
+                login = .signedIn
                 backoff.succeeded()
             } else {
                 apiProblem = "Unexpected usage response"
@@ -446,6 +495,7 @@ public actor ClaudeUsageProvider {
         case let .success(response) where response.status == 401 || response.status == 403:
             parkedFingerprint = credential.token.fingerprint
             apiProblem = "Claude Code login rejected"
+            await askClaudeCode(now: now)
         case let .success(response) where response.status == 429:
             let delay = backoff.rateLimited(retryAfter: RetryAfter.parse(response.headers["retry-after"], now: now), jitter: jitter)
             nextAPIAttempt = now.addingTimeInterval(delay)
@@ -456,6 +506,27 @@ public actor ClaudeUsageProvider {
         case .failure:
             nextAPIAttempt = now.addingTimeInterval(backoff.failed(jitter: jitter))
             apiProblem = "Offline"
+        }
+    }
+
+    /// The saved login can't be used as it is. Only Claude Code may renew it, which it does when asked
+    /// for the limits. After that the API works again for some hours.
+    private func askClaudeCode(now: Date) async {
+        guard now >= nextClaudeCodeAttempt, claudeCode.isInstalled() else { return }
+        nextClaudeCodeAttempt = now.addingTimeInterval(options.claudeCodeInterval)
+        let answer = await claudeCode.readUsage()
+        guard options.useAPI else { return }   // switched off while it was running
+        switch answer {
+        case let .limits(reading):
+            apiReading = reading
+            apiProblem = nil
+            login = .signedIn
+        case .none:
+            // Until the login changes, asking again gives the same answer.
+            login = .signInNeeded
+            nextClaudeCodeAttempt = now.addingTimeInterval(6 * 3600)
+        case .failed:
+            nextClaudeCodeAttempt = now.addingTimeInterval(1800)
         }
     }
 
@@ -470,7 +541,8 @@ public actor ClaudeUsageProvider {
             // Two missed polls, whatever the current polling pace is.
             let interval = active ? options.activeInterval : options.idleInterval
             // The Claude app saves its numbers every 15 minutes at most.
-            let staleAfter: TimeInterval = newest == apiReading?.observedAt ? 2 * interval : 20 * 60
+            let staleAfter: TimeInterval = newest != apiReading?.observedAt ? 20 * 60
+                : 2 * (apiReading?.source == .claudeCode ? max(interval, options.claudeCodeInterval) : interval)
             status = now.timeIntervalSince(newest) > staleAfter ? .stale(since: newest) : .ok
             // Usage goes on elsewhere without a trace here, so an old number is not the current one.
             if case .stale = status { windows = windows.map { $0.outdated() } }
@@ -481,7 +553,14 @@ public actor ClaudeUsageProvider {
                                   limitReached: windows.contains { ($0.usedPercent ?? 0) >= 100 },
                                   status: status, lastSuccessAt: newest)
         usage.accountTag = UsageHistory.accountTag(organization)
-        if status != .ok, fs.stat(paths.desktopSupport)?.isDirectory == true { usage.hint = Self.openClaudeApp }
+        usage.login = login
+        if status != .ok {
+            if options.useAPI, login == .signInNeeded, claudeCode.isInstalled() {
+                usage.hint = .signIn(.claude)
+            } else if fs.stat(paths.desktopSupport)?.isDirectory == true {
+                usage.hint = Self.openClaudeApp
+            }
+        }
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)

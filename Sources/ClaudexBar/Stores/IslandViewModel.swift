@@ -41,6 +41,7 @@ final class IslandViewModel {
         var forecastHelp: String?
         /// How to get current numbers, when these are old.
         var hint: UsageHint?
+        var login = LoginState.unknown
         var accessibility = ""
 
         init(provider: Provider) {
@@ -70,6 +71,11 @@ final class IslandViewModel {
     private(set) var lastUpdate: Date?
     /// A newer release of ClaudexBar.
     var update: AppVersion?
+
+    /// Tools whose sign-in page is open in the browser.
+    var signingIn: Set<Provider> = [] {
+        didSet { if signingIn != oldValue { recompute(now: Date()) } }
+    }
 
     var policy = LampPolicy()
     var maxVisibleRows = 6
@@ -156,6 +162,8 @@ final class IslandViewModel {
         s.forecast = soonest.flatMap { Formatters.shortForecast($0, now: now) }
         s.forecastHelp = soonest.flatMap { Formatters.forecast($0, now: now) }
         s.hint = s.forecast == nil ? u.hint : nil
+        if s.hint != nil, signingIn.contains(p) { s.hint = .signingIn(p) }
+        s.login = u.login
         switch u.status {
         case .loading: s.usageNote = "Loading usage…"
         case .ok: s.usageNote = nil

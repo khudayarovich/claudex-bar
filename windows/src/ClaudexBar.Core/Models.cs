@@ -8,6 +8,9 @@ public static class ProviderInfo
 
     public static string DisplayName(this Provider p) => p == Provider.Claude ? "Claude" : "Codex";
 
+    /// <summary>The tool that holds the login.</summary>
+    public static string ToolName(this Provider p) => p == Provider.Claude ? "Claude Code" : "Codex";
+
     /// <summary>The numbers read the way each app writes them: what's used for Claude, what's left for Codex.</summary>
     public static bool ShowsRemainingUsage(this Provider p) => p == Provider.Codex;
 }
@@ -108,13 +111,14 @@ public sealed record SessionSnapshot(DateTimeOffset GeneratedAt, IReadOnlyList<A
 
 // MARK: - Usage
 
-public enum UsageSource { ClaudeOAuthApi, ClaudeDesktopCache, CodexWham, CodexRollout, Demo }
+public enum UsageSource { ClaudeOAuthApi, ClaudeCode, ClaudeDesktopCache, CodexWham, CodexRollout, Demo }
 
 public static class UsageSourceInfo
 {
     public static string DisplayName(this UsageSource s) => s switch
     {
         UsageSource.ClaudeOAuthApi => "Anthropic API",
+        UsageSource.ClaudeCode => "Claude Code",
         UsageSource.ClaudeDesktopCache => "Claude app",
         UsageSource.CodexWham => "ChatGPT API",
         UsageSource.CodexRollout => "Codex logs",
@@ -183,7 +187,18 @@ public sealed record UsageWindow(
 /// <summary>A usage line without a percentage, such as Codex's credit balance.</summary>
 public sealed record UsageNote(string Id, string Label, string Value);
 
-public sealed record UsageHint(string Text, string Help);
+/// <param name="SignsIn">Clicking the hint starts the tool's own sign-in.</param>
+public sealed record UsageHint(string Text, string Help, bool SignsIn = false)
+{
+    public static UsageHint SignIn(Provider p) => new($"Sign in to {p.ToolName()} to see your limits",
+        $"Opens {p.ToolName()}'s own sign-in page in your browser. ClaudexBar never sees your password", true);
+
+    public static UsageHint SigningIn(Provider p) => new("Finish signing in in your browser",
+        $"{p.ToolName()} is waiting for you to sign in. You can cancel it in Settings, under Accounts");
+}
+
+/// <summary>Whether the tool's saved login can be used to read the limits.</summary>
+public enum LoginState { Unknown, SignedIn, SignInNeeded }
 
 public enum UsageStatusKind { Loading, Ok, Stale, Unavailable }
 
@@ -206,6 +221,7 @@ public sealed record ProviderUsage(
     public IReadOnlyList<UsageNote> Notes { get; init; } = [];
     /// <summary>What the user can do to get current numbers, when the ones here are old or missing.</summary>
     public UsageHint? Hint { get; init; }
+    public LoginState Login { get; init; }
     /// <summary>Tells accounts apart without naming them, so one account's pace isn't applied to another.</summary>
     public string? AccountTag { get; init; }
 
@@ -214,7 +230,7 @@ public sealed record ProviderUsage(
 
     public bool SameAs(ProviderUsage? o) =>
         o is not null && o.Provider == Provider && o.Plan == Plan && o.LimitReached == LimitReached &&
-        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.AccountTag == AccountTag && o.Hint == Hint && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
+        o.Status == Status && o.LastSuccessAt == LastSuccessAt && o.AccountTag == AccountTag && o.Hint == Hint && o.Login == Login && o.Windows.SequenceEqual(Windows) && o.Notes.SequenceEqual(Notes);
 }
 
 public sealed record UsageSnapshot(ProviderUsage Claude, ProviderUsage Codex, DateTimeOffset GeneratedAt)

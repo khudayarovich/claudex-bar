@@ -401,21 +401,15 @@ public enum CodexBinaryLocator {
     public static func find(fs: FileSystemReading = LiveFileSystem()) -> String? {
         let home = NSHomeDirectory()
         let candidates = [
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
             "/Applications/ChatGPT.app/Contents/Resources/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
             Paths.join(home, ".local/bin/codex"),
         ]
-        for c in candidates {
-            let real = fs.realpath(c)
-            guard let st = fs.stat(real), st.isRegular, access(real, X_OK) == 0 else { continue }
-            // Skip shell/JS shims: require a Mach-O binary.
-            guard let head = fs.read(real, offset: 0, length: 4), head.count == 4 else { continue }
-            let magic = head.withUnsafeBytes { $0.load(as: UInt32.self) }
-            if [0xFEEDFACF, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA].contains(magic) { return real }
-        }
-        return nil
+        return candidates.lazy.compactMap { ToolProcess.program($0, fs: fs) }.first
     }
 }
 
@@ -451,6 +445,7 @@ public actor CodexUsageProvider {
     private var appServerFailures = 0
     private var appServerDisabledUntil: Date = .distantPast
     private var problem: String?
+    private var login = LoginState.unknown
     private var accountID: String?
     private var active = true
     private var loop: Task<Void, Never>?
@@ -516,6 +511,18 @@ public actor CodexUsageProvider {
 
     public func refresh(force: Bool) async { await tick(force: force) }
 
+    /// The user signed in: ask again at once, whatever went wrong before.
+    public func didSignIn() async {
+        rejectedAuthStamp = nil
+        nextAttempt = .distantPast
+        lastAttempt = .distantPast
+        appServerLastAttempt = .distantPast
+        appServerDisabledUntil = .distantPast
+        backoff.succeeded()
+        login = .unknown
+        await tick(force: true)
+    }
+
     private func tick(force: Bool) async {
         let now = clock()
         let interval = active ? options.activeInterval : options.idleInterval
@@ -529,6 +536,10 @@ public actor CodexUsageProvider {
         let auth = CodexAuth.load(path: paths.authFile, fs: fs)
         let authStamp = fs.stat(paths.authFile)?.modified
         var whamUsable = false
+        if auth == nil {
+            login = .signInNeeded
+            problem = "Codex login not found"
+        }
         if let auth, auth.usesChatGPT, let token = auth.accessToken, !token.isEmpty,
            (auth.expiresAt.map { $0 > now.addingTimeInterval(60) } ?? true),
            rejectedAuthStamp == nil || rejectedAuthStamp != authStamp {
@@ -546,6 +557,7 @@ public actor CodexUsageProvider {
                 if let obs = CodexUsageParser.parseWham(r.body, observedAt: clock()) {
                     observations[.codexWham] = obs
                     accountID = auth.accountID
+                    login = .signedIn
                     backoff.succeeded()
                     problem = nil
                     return
@@ -555,6 +567,7 @@ public actor CodexUsageProvider {
             case let .success(r) where r.status == 401 || r.status == 403:
                 rejectedAuthStamp = authStamp
                 whamUsable = false
+                login = .signInNeeded
                 problem = "Codex login rejected"
             case let .success(r) where r.status == 429:
                 nextAttempt = now.addingTimeInterval(backoff.rateLimited(
@@ -590,8 +603,11 @@ public actor CodexUsageProvider {
         case let .success(obs):
             observations[.codexAppServer] = obs
             appServerFailures = 0
+            login = .signedIn
             problem = nil
-        case .failure:
+        case let .failure(failure):
+            // Codex answered, but without limits: its login can't be used or renewed.
+            if case .protocolError = failure { login = .signInNeeded }
             appServerFailures += 1
             if appServerFailures >= 3 {
                 appServerDisabledUntil = now.addingTimeInterval(86_400)
@@ -617,6 +633,10 @@ public actor CodexUsageProvider {
                                   limitReached: merged.limitReached, status: status, lastSuccessAt: merged.newest)
         usage.notes = merged.notes
         usage.accountTag = UsageHistory.accountTag(accountID)
+        usage.login = login
+        if status != .ok, options.useAPI, login == .signInNeeded, CodexBinaryLocator.find(fs: fs) != nil {
+            usage.hint = .signIn(.codex)
+        }
         if usage != lastEmitted {
             lastEmitted = usage
             continuation.yield(usage)
